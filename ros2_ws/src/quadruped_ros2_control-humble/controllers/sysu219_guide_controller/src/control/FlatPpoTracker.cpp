@@ -346,11 +346,12 @@ public:
                 const Eigen::Vector3d previous = before.residual + fraction * (after.residual - before.residual);
                 const Eigen::Vector3d rate = (residual - previous) /
                                              (static_cast<double>(period_ns) * kSecondsPerNanosecond);
-                const Eigen::Vector3d filtered = filterRate(rate, elapsed_ns);
-                const double c = std::cos(yaw), s = std::sin(yaw);
-                observation[1] = static_cast<float>(c * filtered.x() + s * filtered.y());
-                observation[2] = static_cast<float>(-s * filtered.x() + c * filtered.y());
-                observation[3] = static_cast<float>(filtered.z());
+                if (const auto filtered = filterRate(rate, elapsed_ns)) {
+                    const double c = std::cos(yaw), s = std::sin(yaw);
+                    observation[1] = static_cast<float>(c * filtered->x() + s * filtered->y());
+                    observation[2] = static_cast<float>(-s * filtered->x() + c * filtered->y());
+                    observation[3] = static_cast<float>(filtered->z());
+                }
                 cycle_ready = true;
                 break;
             }
@@ -369,12 +370,12 @@ private:
         rate_filter_.reset();
     }
 
-    Eigen::Vector3d filterRate(const Eigen::Vector3d& rate, std::int64_t time_ns) {
+    std::optional<Eigen::Vector3d> filterRate(const Eigen::Vector3d& rate, std::int64_t time_ns) {
         if (!rate_median_seeded_) {
             older_rate_ = previous_rate_ = rate;
             rate_median_seeded_ = true;
         }
-        // Reject one-frame spikes before they can open up the adaptive filter.
+        // Remove one-frame spikes before accumulating the sliding mean.
         const Eigen::Vector3d median =
             rate.cwiseMax(older_rate_.cwiseMin(previous_rate_)).cwiseMin(older_rate_.cwiseMax(previous_rate_));
         older_rate_ = previous_rate_;

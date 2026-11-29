@@ -541,16 +541,20 @@ void StateTrotting::publishVelocityMarkers(const rclcpp::Time& time, const Vec3&
         return;
     }
     const auto now_ns = time.nanoseconds();
+    CycleRates measured_cycle_rates;
     CycleRates cycle_rates;
-    const bool has_cycle = readCycleRates(gait_period_s, cycle_rates);
+    bool has_cycle = false;
     Vec3 cycle_position = position;
-    if (has_cycle) {
-        const Eigen::Vector3d rate(cycle_rates.velocity.x(), cycle_rates.velocity.y(), cycle_rates.yaw_rate);
-        const Eigen::Vector3d filtered = cycle_display_filter_.update(rate, now_ns);
-        cycle_rates.velocity = filtered.head<2>();
-        cycle_rates.yaw_rate = filtered.z();
-        const auto capacity = cycle_poses_.size();
-        cycle_position.head<2>() = cycle_poses_[(next_cycle_pose_ + capacity - 1) % capacity].position;
+    if (readCycleRates(gait_period_s, measured_cycle_rates)) {
+        const Eigen::Vector3d rate(measured_cycle_rates.velocity.x(), measured_cycle_rates.velocity.y(),
+                                   measured_cycle_rates.yaw_rate);
+        if (const auto filtered = cycle_display_filter_.update(rate, now_ns)) {
+            cycle_rates.velocity = filtered->head<2>();
+            cycle_rates.yaw_rate = filtered->z();
+            const auto capacity = cycle_poses_.size();
+            cycle_position.head<2>() = cycle_poses_[(next_cycle_pose_ + capacity - 1) % capacity].position;
+            has_cycle = true;
+        }
     } else {
         cycle_display_filter_.reset();
     }
