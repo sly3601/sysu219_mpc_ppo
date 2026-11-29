@@ -56,6 +56,7 @@ constexpr char kHybridFilteredOdometryContract[] = "40935967948bccd657c3cbdee7e6
 constexpr char kHybridXYHoldId[] = "sysu219.pure_hybrid_gait75.xy_hold.v1";
 constexpr char kHybridXYHoldContract[] = "e232761e259c78810a7a200f6783ba9d718c9f5fd6661cb222c9270e57cbe8aa";
 constexpr char kHybridXYHoldObservationTrialContract[] = "c44dc19c28718d283f2919867f77c85bd0fb8635c662d3ab4730513940ce8dca";
+constexpr char kKey3Checkpoint[] = "2d3ce38239b104d98ce97c387d7668244b829dc7f9b3daecf541babb54772005";
 constexpr char kKey9Checkpoint[] = "5b5db66f4034be1412bea800a45af0e18703aaf7c778d4b9ecb2481f1a1d0b73";
 constexpr char kFlatCheckpoint[] = "5d16c702b3bba579830968f16c85722dbb06d75e7f1b6efd922fef3010363228";
 constexpr char kFlatContract[] = "e0f63c48ba5536a61af412bffd122f650b3a18fed27b0f3210f9465d61c8d4ba";
@@ -389,16 +390,15 @@ struct FlatPpoTracker::Impl {
         for (std::size_t j = 0; j < nominalPose.size(); ++j)
             nominalPose[j] = hybrid_fixedstand_pitch ? kFixedstandPose[j] : kPose[j / 4];
         const auto modelName = path.filename().string();
-        const bool velocityPolicyForwardHold = hybrid_velocity_only && !hybrid_fixedstand_pitch &&
-            (modelName == "pure_hybrid_gait_key3.onnx" || modelName == "pure_hybrid_gait_key4.onnx" ||
-             modelName == "pure_hybrid_gait_key5.onnx");
+        const bool key3ForwardHold = contract == kHybridVelocityOnlyId && sha == kKey3Checkpoint &&
+                                     modelName == "pure_hybrid_gait_key3.onnx";
         const bool key9ForwardHold = equal_hybrid_phases && sha == kKey9Checkpoint &&
                                      modelName == "pure_hybrid_gait_key9.onnx";
         if (lateralObservationTrial) {
             planarHold.configureLateral(0.50f, 0.015f, 0.06f);
         } else if (hybrid_xy_hold && modelName == "pure_hybrid_gait_key6.onnx") {
             planarHold.configureLateral(2.50f, 0.01f, 0.06f);
-        } else if (velocityPolicyForwardHold || key9ForwardHold) {
+        } else if (key3ForwardHold || key9ForwardHold) {
             const PlanarOdometryHold::ForwardParameters hold{
                 static_cast<float>(io.node->get_parameter("rl_key9_hold_kp").as_double()),
                 static_cast<float>(io.node->get_parameter("rl_key9_hold_kd").as_double()),
