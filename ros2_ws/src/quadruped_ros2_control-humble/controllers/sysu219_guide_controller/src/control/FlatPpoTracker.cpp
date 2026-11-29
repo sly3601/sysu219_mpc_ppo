@@ -769,8 +769,10 @@ struct FlatPpoTracker::Impl {
                     }
                     if (hybrid_fixedstand_cycle_motion) {
                         const auto period_ns = std::llround(hybrid->wave.getGaitPeriod() / kSecondsPerNanosecond);
-                        const auto motion = standingCycleMotion.update(
+                        auto motion = standingCycleMotion.update(
                             hybrid->position.head<2>(), hybrid->yaw, bounded, hybrid->elapsed_ns, period_ns);
+                        // Key 7 diagnostic: keep heading error and zero the three cycle-rate inputs.
+                        std::fill(motion.begin() + 1, motion.end(), 0.0f);
                         std::copy(motion.begin(), motion.end(), obs.begin() + kHybridFixedstandPitchWidth);
                     }
                 } else {
