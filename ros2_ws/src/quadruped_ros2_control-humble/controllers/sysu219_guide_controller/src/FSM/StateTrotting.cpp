@@ -144,9 +144,9 @@ Vec3 StateTrotting::requestedVelocityBody() const {
     const auto motion = *motion_->readFromRT();
     if (motion.received_at >= entry_at_ &&
         std::chrono::steady_clock::now() - motion.received_at <= std::chrono::milliseconds(250)) {
-        if (hybrid_gait_ && active_tracker_ && active_tracker_->supportsHybridLateralCommand() &&
-            std::isfinite(motion.lx) && motion.lx != 0.0) {
-            command.y() = FlatPpoTracker::kHybridLateralSpeedLimit * std::clamp(motion.lx, -1.0, 1.0);
+        const double lateralLimit = hybrid_gait_ && active_tracker_ ? active_tracker_->hybridLateralSpeedLimit() : 0.;
+        if (lateralLimit > 0.0 && std::isfinite(motion.lx) && motion.lx != 0.0) {
+            command.y() = lateralLimit * std::clamp(motion.lx, -1.0, 1.0);
             return command;
         }
         if (std::isfinite(motion.ly)) command.x() = 0.3 * std::clamp(motion.ly, -1.0, 1.0);

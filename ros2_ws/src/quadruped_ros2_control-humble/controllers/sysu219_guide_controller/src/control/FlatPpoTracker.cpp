@@ -29,6 +29,12 @@ constexpr float kHybridVelocityOnlyAlpha = 0.6726238018f;  // 10 Hz digital cuto
 constexpr std::array<const char*, 4> kLegs{"FL", "FR", "RL", "RR"};  // Isaac articulation order
 constexpr std::array<const char*, 3> kKinds{"hip", "thigh", "calf"};
 constexpr std::array<double, 3> kPose{0., 0.67, -1.30}, kKp{285., 265., 265.};
+constexpr std::array<double, 12> kFixedstandPose{
+    0., 0., 0., 0.,
+    0.90, 0.90, 0.90, 0.90,
+    -1.53, -1.53, -1.30, -1.30,
+};
+constexpr double kFixedstandLateralSpeedLimit = 0.035;
 constexpr std::array<double, 3> kLow{-0.863, -2.1, -2.818}, kHigh{0.863, 4.501, -0.888};
 constexpr std::array<double, 3> kCommandLimit{0.5, 0.05, 0.5};
 // Intersection of the actor, URDF and downstream leg PD controller limits.
@@ -43,6 +49,8 @@ constexpr char kHybridVelocityGaitContract[] = "9f517ad3d0bf8e566e2d365d17c1a3a4
 constexpr char kDiagonalHybridVelocityGaitContract[] = "4e59ccf367ca6e9de22f18127448059f482187b8da137e26ea765398bc2b61bc";
 constexpr char kHybridVelocityOnlyId[] = "sysu219.pure_hybrid_gait74.velocity_odom.v1";
 constexpr char kHybridVelocityOnlyContract[] = "52c68f5e7fba8c69ff1140794f2bac13e23cdca91c81ff0f112e4dbf4e0e644d";
+constexpr char kHybridFixedstandPitchId[] = "sysu219.pure_hybrid_gait75.fixedstand_pitch.v1";
+constexpr char kHybridFixedstandPitchContract[] = "cd690d6f22412a2d663720b7517318be589660969053c731376e9937ee147644";
 constexpr char kHybridFilteredOdometryId[] = "sysu219.pure_hybrid_gait75.filtered_odom.v1";
 constexpr char kHybridFilteredOdometryContract[] = "40935967948bccd657c3cbdee7e6d9980e0d7d62d90ebadcdf581ac8dafce298";
 constexpr char kHybridXYHoldId[] = "sysu219.pure_hybrid_gait75.xy_hold.v1";
@@ -55,6 +63,7 @@ constexpr char kTrackingContract[] = "930d512bfd01635766017ffa1368a462b5c42879b0
 constexpr std::size_t kProprioceptionWidth = 45;  // All feedback and past actions except base linear velocity.
 constexpr std::size_t kLocalGaitWidth = kProprioceptionWidth + 26;
 constexpr std::size_t kHybridPositionWidth = kLocalGaitWidth + 3;
+constexpr std::size_t kHybridVelocityOnlyWidth = kLocalGaitWidth + 3;
 constexpr std::size_t kHybridVelocityWidth = kHybridPositionWidth + 3;
 constexpr std::size_t kHybridFilteredOdometryWidth = kLocalGaitWidth + 4;
 
@@ -282,6 +291,7 @@ struct FlatPpoTracker::Impl {
     PolicySpec policy;
     std::array<Joint, 12> joints{};
     std::array<hardware_interface::LoanedStateInterface*, 7> imu{};
+    std::array<double, 12> nominalPose{};
     std::array<double, 12> startPos{}, startKp{}, startKd{}, goal{};
     std::array<double, 12> firstPole{}, smoothedPos{};
     SmoothGaitReference smoothReference;
@@ -294,7 +304,7 @@ struct FlatPpoTracker::Impl {
     Ort::Value input{nullptr}, output{nullptr};
     bool started = false, fault = false, inferred = false;
     bool equal_hybrid_phases = false, hybrid_velocity = false, hybrid_filtered_odometry = false;
-    bool hybrid_xy_hold = false, hybrid_velocity_only = false;
+    bool hybrid_xy_hold = false, hybrid_velocity_only = false, hybrid_fixedstand_pitch = false;
     double elapsed = 0., sinceInference = 0., blend = 0.;
     double sinceHostTick = 0.;
     std::int64_t nextHybridPolicyNs = 0, previousHybridPolicyNs = 0;
@@ -349,7 +359,8 @@ struct FlatPpoTracker::Impl {
         const auto fingerprint = metadata(meta, "sysu219.contract_sha256");
         const auto contract = metadata(meta, "sysu219.contract_id");
         hybrid_velocity = mode == Mode::HybridGait && contract == kHybridVelocityGaitId;
-        hybrid_velocity_only = mode == Mode::HybridGait && contract == kHybridVelocityOnlyId;
+        hybrid_fixedstand_pitch = mode == Mode::HybridGait && contract == kHybridFixedstandPitchId;
+        hybrid_velocity_only = hybrid_fixedstand_pitch || (mode == Mode::HybridGait && contract == kHybridVelocityOnlyId);
         hybrid_xy_hold = mode == Mode::HybridGait && contract == kHybridXYHoldId;
         hybrid_filtered_odometry = hybrid_xy_hold || (mode == Mode::HybridGait && contract == kHybridFilteredOdometryId);
         const bool lateralObservationTrial = hybrid_xy_hold && fingerprint == kHybridXYHoldObservationTrialContract;
@@ -359,9 +370,9 @@ struct FlatPpoTracker::Impl {
             if (lateralObservationTrial) policy.fingerprint = kHybridXYHoldObservationTrialContract;
             policy.width = kHybridFilteredOdometryWidth;
         } else if (hybrid_velocity_only) {
-            policy.id = kHybridVelocityOnlyId;
-            policy.fingerprint = kHybridVelocityOnlyContract;
-            policy.width = kLocalGaitWidth + 3;
+            policy.id = hybrid_fixedstand_pitch ? kHybridFixedstandPitchId : kHybridVelocityOnlyId;
+            policy.fingerprint = hybrid_fixedstand_pitch ? kHybridFixedstandPitchContract : kHybridVelocityOnlyContract;
+            policy.width = kHybridVelocityOnlyWidth + (hybrid_fixedstand_pitch ? 1 : 0);
         } else if (hybrid_velocity) {
             policy.id = kHybridVelocityGaitId;
             policy.fingerprint = kHybridVelocityGaitContract;
@@ -375,8 +386,10 @@ struct FlatPpoTracker::Impl {
             sha.size() != 64 || sha.find_first_not_of("0123456789abcdef") != std::string::npos ||
             (mode == Mode::FlatMpc && sha != kFlatCheckpoint))
             throw std::runtime_error("Wrong SYSU219 deployment contract or checkpoint");
+        for (std::size_t j = 0; j < nominalPose.size(); ++j)
+            nominalPose[j] = hybrid_fixedstand_pitch ? kFixedstandPose[j] : kPose[j / 4];
         const auto modelName = path.filename().string();
-        const bool velocityPolicyForwardHold = hybrid_velocity_only &&
+        const bool velocityPolicyForwardHold = hybrid_velocity_only && !hybrid_fixedstand_pitch &&
             (modelName == "pure_hybrid_gait_key3.onnx" || modelName == "pure_hybrid_gait_key4.onnx" ||
              modelName == "pure_hybrid_gait_key5.onnx");
         const bool key9ForwardHold = equal_hybrid_phases && sha == kKey9Checkpoint &&
@@ -414,6 +427,11 @@ struct FlatPpoTracker::Impl {
         constexpr std::array<const char*, 1> inputs{"obs"}, outputs{"actions"};
         session->Run(Ort::RunOptions{nullptr}, inputs.data(), &input, 1, outputs.data(), &output, 1);
         for (float a : raw) checked(a);
+    }
+
+    double lateralSpeedLimit() const {
+        if (hybrid_fixedstand_pitch) return kFixedstandLateralSpeedLimit;
+        return hybrid_xy_hold ? kHybridLateralSpeedLimit : 0.;
     }
 
     void update(double dt, const Eigen::Vector3d* velocity, const Eigen::Vector3d& cmd,
@@ -491,10 +509,11 @@ struct FlatPpoTracker::Impl {
                                checked(imu[2]->get_value()), checked(imu[3]->get_value()));
         if (!std::isfinite(rot.norm()) || rot.norm() < 1.e-6) throw std::runtime_error("Invalid IMU orientation");
         const Eigen::Vector3d gravity = rot.normalized().conjugate() * Eigen::Vector3d(0., 0., -1.);
-        const bool lateralCommand = hybrid && hybrid_xy_hold && cmd.y() != 0.0;
+        const double lateralLimit = lateralSpeedLimit();
+        const bool lateralCommand = hybrid && lateralLimit > 0.0 && cmd.y() != 0.0;
         Eigen::Vector3d bounded = FlatPpoTracker::boundCommand(cmd);
         if (lateralCommand) {
-            bounded << 0.0, std::clamp(cmd.y(), -kHybridLateralSpeedLimit, kHybridLateralSpeedLimit), 0.0;
+            bounded << 0.0, std::clamp(cmd.y(), -lateralLimit, lateralLimit), 0.0;
         } else if (policy.filtered_targets) {
             bounded << std::clamp(cmd.x(), -0.3, 0.3), 0.0, std::clamp(cmd.z(), -0.3, 0.3);
         }
@@ -506,7 +525,7 @@ struct FlatPpoTracker::Impl {
             obs[feedbackOffset + 6 + i] = static_cast<float>(bounded[i]);
         }
         for (std::size_t j = 0; j < joints.size(); ++j) {
-            obs[feedbackOffset + 9 + j] = static_cast<float>(q[j] - kPose[j / 4]);
+            obs[feedbackOffset + 9 + j] = static_cast<float>(q[j] - nominalPose[j]);
             obs[feedbackOffset + 21 + j] = static_cast<float>(dq[j]);
             obs[feedbackOffset + 33 + j] = raw[j];
         }
@@ -605,6 +624,7 @@ struct FlatPpoTracker::Impl {
                             hybridFilteredVelocity[i] += kHybridVelocityOnlyAlpha * (measured[i] - hybridFilteredVelocity[i]);
                     }
                     std::copy(hybridFilteredVelocity.begin(), hybridFilteredVelocity.end(), obs.begin() + kLocalGaitWidth);
+                    if (hybrid_fixedstand_pitch) obs[kHybridVelocityOnlyWidth] = 0.f;  // Target pitch in radians.
                 } else {
                     std::copy(measured.begin(), measured.end(), obs.begin() + kHybridPositionWidth);
                 }
@@ -624,7 +644,7 @@ struct FlatPpoTracker::Impl {
             inferred = true;
             sinceInference = std::max(0., sinceInference - kPeriod * std::floor((sinceInference + 1.e-12) / kPeriod));
             for (std::size_t j = 0; j < joints.size(); ++j)
-                goal[j] = std::clamp(kPose[j / 4] + 0.25 * raw[j], lower[j / 4], upper[j / 4]);
+                goal[j] = std::clamp(nominalPose[j] + 0.25 * raw[j], lower[j / 4], upper[j / 4]);
         }
         // The 50-Hz policy holds the blended target across five main-control ticks.
         if (!policy.pure || inferred) {
@@ -699,7 +719,7 @@ FlatPpoTracker::~FlatPpoTracker() = default;
 bool FlatPpoTracker::ready() const { return impl_ && !impl_->fault; }
 bool FlatPpoTracker::didInfer() const { return ready() && impl_->inferred; }
 bool FlatPpoTracker::usesEqualHybridPhases() const { return impl_ && impl_->equal_hybrid_phases; }
-bool FlatPpoTracker::supportsHybridLateralCommand() const { return ready() && impl_->hybrid_xy_hold; }
+double FlatPpoTracker::hybridLateralSpeedLimit() const { return ready() ? impl_->lateralSpeedLimit() : 0.; }
 
 void FlatPpoTracker::reset() {
     if (!impl_) return;
