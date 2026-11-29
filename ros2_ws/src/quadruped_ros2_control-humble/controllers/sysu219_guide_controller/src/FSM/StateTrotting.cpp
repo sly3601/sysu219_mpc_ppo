@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <exception>
 #include <string>
 #include <utility>
@@ -15,6 +16,10 @@ constexpr double kSolvePeriod = 0.008;       // original 125 Hz MPC
 constexpr double kPredictionStep = 0.020;    // original 20 ms MPC grid
 constexpr double kMaxPlanAge = 0.020;       // one policy interval
 constexpr double kGaitHeight = 0.07;
+constexpr std::int64_t kVelocityLabelPeriodNs = 100'000'000;
+constexpr std::size_t kVelocityLabelCapacity = 96;
+using VelocityMarker = visualization_msgs::msg::Marker;
+using VelocityMarkers = visualization_msgs::msg::MarkerArray;
 }
 
 StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& components, bool pure_gait,
@@ -50,6 +55,39 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
     auto status = rclcpp::create_publisher<std_msgs::msg::Empty>(
         interfaces.node, "/trotting_active", rclcpp::QoS(1).best_effort());
     trotting_active_ = std::make_unique<realtime_tools::RealtimePublisher<std_msgs::msg::Empty>>(status);
+    if (hybrid_gait_) {
+        auto publisher = rclcpp::create_publisher<VelocityMarkers>(
+            interfaces.node, "/ppo/filtered_horizontal_velocity", rclcpp::QoS(1).reliable());
+        filtered_velocity_pub_ = std::make_unique<realtime_tools::RealtimePublisher<VelocityMarkers>>(publisher);
+        auto& markers = filtered_velocity_pub_->msg_.markers;
+        markers.resize(2);
+        auto& marker = markers[0];
+        marker.header.frame_id = "world";
+        marker.ns = "ppo_filtered_horizontal_velocity";
+        marker.type = VelocityMarker::ARROW;
+        marker.pose.orientation.w = 1.0;
+        marker.color.r = 1.0f;
+        marker.color.g = 0.55f;
+        marker.color.b = 0.08f;
+        marker.color.a = 1.0f;
+        marker.points.resize(2);
+        marker.lifetime = rclcpp::Duration::from_seconds(0.30);
+
+        auto& label = markers[1];
+        label.header.frame_id = marker.header.frame_id;
+        label.ns = marker.ns;
+        label.id = 1;
+        label.type = VelocityMarker::TEXT_VIEW_FACING;
+        label.action = VelocityMarker::ADD;
+        label.pose.orientation.w = 1.0;
+        label.scale.z = 0.055;
+        label.color.r = 0.97f;
+        label.color.g = 0.97f;
+        label.color.b = 0.97f;
+        label.color.a = 1.0f;
+        label.lifetime = marker.lifetime;
+        label.text.reserve(kVelocityLabelCapacity);
+    }
     if (pure_gait_) return;
     gait_ = std::make_unique<GaitGenerator>(components, this);
     markers_ = std::make_unique<quadruped_controller::FootMarkerPublisher>(interfaces.node);
@@ -99,6 +137,7 @@ void StateTrotting::enter() {
     first_ = true;
     fault_ = false;
     last_plan_s_ = last_tick_s_ = -1.0;
+    last_velocity_label_ns_ = -1;
     entry_at_ = std::chrono::steady_clock::now();
     last_plan_contact_.setZero();
     contact_.setOnes();
@@ -225,12 +264,18 @@ void StateTrotting::run(const rclcpp::Time& time, const rclcpp::Duration& period
         auto& estimator = *components_.estimator_;
         auto& wave = *components_.wave_generator_;
         if (hybrid_gait_) {
-            if (!active_tracker_->stepHybrid(dt, requestedVelocityBody(), estimator.getPosition(), estimator.getVelocity(),
-                                             estimator.getYaw(), gait_elapsed_ns_, wave)) {
+            const Vec3 position = estimator.getPosition();
+            const Vec3 velocity = estimator.getVelocity();
+            const double yaw = estimator.getYaw();
+            if (!active_tracker_->stepHybrid(dt, requestedVelocityBody(), position, velocity,
+                                             yaw, gait_elapsed_ns_, wave)) {
                 fail("hybrid gait actor rejected synchronized phase, odometry or action");
                 return;
             }
-            if (active_tracker_->didInfer()) publishTrottingActive();
+            if (active_tracker_->didInfer()) {
+                publishTrottingActive();
+                publishFilteredVelocity(time, position, velocity, yaw);
+            }
             first_ = false;
             return;
         }
@@ -321,6 +366,51 @@ void StateTrotting::run(const rclcpp::Time& time, const rclcpp::Duration& period
 
 void StateTrotting::publishTrottingActive() {
     if (trotting_active_->trylock()) trotting_active_->unlockAndPublish();
+}
+
+void StateTrotting::publishFilteredVelocity(const rclcpp::Time& time, const Vec3& position,
+                                            const Vec3& rawVelocity, double yaw) {
+    Eigen::Vector2d velocity;
+    if (!filtered_velocity_pub_ || !position.allFinite() ||
+        !active_tracker_->readFilteredHorizontalVelocity(velocity) || !filtered_velocity_pub_->trylock()) return;
+
+    auto& markers = filtered_velocity_pub_->msg_.markers;
+    auto& marker = markers[0];
+    marker.header.stamp = time;
+    const double speed = std::hypot(velocity.x(), velocity.y());
+    marker.action = speed >= 0.001 ? VelocityMarker::ADD : VelocityMarker::DELETE;
+    if (marker.action == VelocityMarker::ADD) {
+        const double length = std::min(6.0 * speed, 1.20);
+        const double scale = length / speed;
+        const double c = std::cos(yaw), s = std::sin(yaw);
+        auto& start = marker.points[0];
+        start.x = position.x();
+        start.y = position.y();
+        start.z = position.z() + 0.36;
+        auto& end = marker.points[1];
+        end = start;
+        // Rotate the exact heading-frame policy inputs back into the display frame.
+        end.x += scale * (c * velocity.x() - s * velocity.y());
+        end.y += scale * (s * velocity.x() + c * velocity.y());
+        marker.scale.x = std::min(0.018, 0.25 * length);
+        marker.scale.y = std::min(0.048, 0.60 * length);
+        marker.scale.z = std::min(0.065, 0.40 * length);
+    }
+
+    auto& label = markers[1];
+    label.header.stamp = time;
+    label.pose.position.x = position.x();
+    label.pose.position.y = position.y();
+    label.pose.position.z = position.z() + 0.49;
+    const auto now_ns = time.nanoseconds();
+    if (last_velocity_label_ns_ < 0 || now_ns - last_velocity_label_ns_ >= kVelocityLabelPeriodNs) {
+        char text[kVelocityLabelCapacity];
+        const double rawSpeed = std::hypot(rawVelocity.x(), rawVelocity.y());
+        std::snprintf(text, sizeof(text), "InEKF %.1f  |  10 Hz %.1f cm/s", 100.0 * rawSpeed, 100.0 * speed);
+        label.text = text;
+        last_velocity_label_ns_ = now_ns;
+    }
+    filtered_velocity_pub_->unlockAndPublish();
 }
 
 void StateTrotting::publishReference(double now, const Vec34& feet_body) {

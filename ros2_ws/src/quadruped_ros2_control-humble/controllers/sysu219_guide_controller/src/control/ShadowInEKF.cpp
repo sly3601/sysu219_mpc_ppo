@@ -88,7 +88,6 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -1286,16 +1285,14 @@ private:
         return m;
     }
 
-    void appendHorizontalVelocityMarkers(const Snapshot& s, const V3& position, const V3& velocity,
-                                         visualization_msgs::msg::MarkerArray& scene) const {
+    void appendHorizontalVelocityMarker(const Snapshot& s, const V3& position, const V3& velocity,
+                                        visualization_msgs::msg::MarkerArray& scene) const {
         if (contact_observer_) return;
         const double speed = std::hypot(velocity.x(), velocity.y());
         if (!position.allFinite() || !std::isfinite(speed)) return;
 
         const V3 origin = position + V3(0.0, 0.0, 0.26);
         Marker arrow = marker(s, kHorizontalVelocityNamespace, 0, Marker::ARROW, 0.12, 0.86, 1.0);
-        char direction[24] = "--";
-        // Hide the direction below 0.1 cm/s. The label still shows the estimated velocity.
         if (speed >= 0.001) {
             const double length = std::min(3.0 * speed, 0.90);
             const V3 heading(velocity.x() / speed, velocity.y() / speed, 0.0);
@@ -1303,21 +1300,10 @@ private:
             arrow.scale.x = std::min(0.014, 0.25 * length);
             arrow.scale.y = std::min(0.040, 0.60 * length);
             arrow.scale.z = std::min(0.060, 0.40 * length);
-            std::snprintf(direction, sizeof(direction), "%+.0f deg",
-                          std::atan2(velocity.y(), velocity.x()) * (180.0 / kPi));
         } else {
             arrow.action = Marker::DELETE;
         }
         scene.markers.push_back(std::move(arrow));
-
-        Marker label = marker(s, kHorizontalVelocityNamespace, 1, Marker::TEXT_VIEW_FACING, 0.82, 0.97, 1.0);
-        label.pose.position = point(origin + V3(0.0, 0.0, 0.10));
-        label.scale.z = 0.043;
-        char text[128];
-        std::snprintf(text, sizeof(text), "InEKF XY  %.2f cm/s  %s\nvx %+.2f  vy %+.2f cm/s",
-                      100.0 * speed, direction, 100.0 * velocity.x(), 100.0 * velocity.y());
-        label.text = text;
-        scene.markers.push_back(std::move(label));
     }
 
     void publishStatusIfDue(const Snapshot& s, double now, const std::string& reason) {
@@ -1341,11 +1327,9 @@ private:
             scene.markers.push_back(clear);
         }
         if (!contact_observer_) {
-            for (int id : {0, 1}) {
-                Marker clear = marker(s, kHorizontalVelocityNamespace, id, Marker::ARROW, 0, 0, 0);
-                clear.action = Marker::DELETE;
-                scene.markers.push_back(std::move(clear));
-            }
+            Marker clear = marker(s, kHorizontalVelocityNamespace, 0, Marker::ARROW, 0, 0, 0);
+            clear.action = Marker::DELETE;
+            scene.markers.push_back(std::move(clear));
         }
         markers_pub_->publish(scene);
     }
@@ -1358,7 +1342,7 @@ private:
         visualization_msgs::msg::MarkerArray scene;
         last_status_reason_.clear();
         const V3 pb = basePosition(), vb = baseVelocity();
-        appendHorizontalVelocityMarkers(s, pb, vb, scene);
+        appendHorizontalVelocityMarker(s, pb, vb, scene);
         const auto pose_cov = poseCovariance();
         geometry_msgs::msg::PoseWithCovarianceStamped pose;
         pose.header.frame_id = "world"; pose.header.stamp = rclcpp::Time(s.stamp_ns);

@@ -730,6 +730,12 @@ Eigen::Vector3d FlatPpoTracker::boundCommand(const Eigen::Vector3d& command) {
 FlatPpoTracker::~FlatPpoTracker() = default;
 bool FlatPpoTracker::ready() const { return impl_ && !impl_->fault; }
 bool FlatPpoTracker::didInfer() const { return ready() && impl_->inferred; }
+bool FlatPpoTracker::readFilteredHorizontalVelocity(Eigen::Vector2d& headingVelocity) const {
+    if (!didInfer() || !impl_->hybrid_velocity_only) return false;
+    const auto& velocity = impl_->hybridFilteredVelocity;
+    headingVelocity << velocity[0], velocity[1];
+    return true;
+}
 bool FlatPpoTracker::usesEqualHybridPhases() const { return impl_ && impl_->equal_hybrid_phases; }
 double FlatPpoTracker::hybridLateralSpeedLimit() const { return ready() ? impl_->lateralSpeedLimit() : 0.; }
 

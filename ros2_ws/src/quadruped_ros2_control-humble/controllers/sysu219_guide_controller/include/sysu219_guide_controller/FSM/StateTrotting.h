@@ -11,6 +11,7 @@
 #include <realtime_tools/realtime_publisher.hpp>
 #include <std_msgs/msg/empty.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
 
 #include "controller_common/FSM/FSMState.h"
 #include "sysu219_guide_controller/control/ContactCoordinator.hpp"
@@ -53,6 +54,7 @@ private:
     void updateMotion(double dt);
     bool updatePlan(double now, const Vec34& measured_feet);
     void publishTrottingActive();
+    void publishFilteredVelocity(const rclcpp::Time& time, const Vec3& position, const Vec3& rawVelocity, double yaw);
     void publishReference(double now, const Vec34& feet_body);
     void fail(const char* reason);
 
@@ -74,6 +76,8 @@ private:
         std::make_shared<realtime_tools::RealtimeBuffer<MotionInput>>();
     rclcpp::Subscription<control_input_msgs::msg::Inputs>::SharedPtr motion_subscription_;
     std::unique_ptr<realtime_tools::RealtimePublisher<std_msgs::msg::Empty>> trotting_active_;
+    std::unique_ptr<realtime_tools::RealtimePublisher<visualization_msgs::msg::MarkerArray>> filtered_velocity_pub_;
+    std::int64_t last_velocity_label_ns_ = -1;
     rclcpp::Publisher<Reference>::SharedPtr reference_pub_;
     std::unique_ptr<realtime_tools::RealtimePublisher<Reference>> realtime_pub_;
     std::chrono::steady_clock::time_point entry_at_;

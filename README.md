@@ -80,7 +80,7 @@ ros2 launch sysu219_guide_controller gazebo.launch.py policy:=hybrid
 
 ## RViz 水平速度
 
-真机和 Gazebo 的 RViz 都会在机身上方显示原 InEKF 的水平速度。青色箭头沿世界系 XY 速度方向，速度每增加 1 cm/s，画面中的箭头加长 3 cm，最长 0.90 m。标注显示合速度、带符号的 `vx`、`vy` 和相对世界系 +X 的方向角。低于 0.1 cm/s 时保留速度文字。可在“里程计对照”显示项下切换 `inekf_horizontal_velocity`。
+真机和 Gazebo 的 RViz 在机身上方显示两支世界系 XY 速度箭头。青色是策略滤波前的 InEKF 速度，每 1 cm/s 对应 3 cm 箭长，最长 0.90 m。橙色位于上方，显示 3、4、5、6 号策略在推理时实际使用的 10 Hz 低通速度，每 1 cm/s 对应 6 cm 箭长，最长 1.20 m。速度低于 0.1 cm/s 时隐藏对应箭头。上方的单行读数并排显示滤波前后的速度大小，单位 cm/s，数值每 100 ms 更新。切回站姿后，橙色箭头和读数随最后一帧过期消失。
 
 ## 键盘
 

@@ -21,6 +21,7 @@ public:
     static Eigen::Vector3d boundCommand(const Eigen::Vector3d& command);
     bool ready() const;
     bool didInfer() const;  // Last successful step computed a fresh actor output.
+    bool readFilteredHorizontalVelocity(Eigen::Vector2d& headingVelocity) const;
     bool usesEqualHybridPhases() const;
     double hybridLateralSpeedLimit() const;
     void reset();
