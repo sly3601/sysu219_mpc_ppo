@@ -512,7 +512,8 @@ struct FlatPpoTracker::Impl {
         for (std::size_t j = 0; j < nominalPose.size(); ++j)
             nominalPose[j] = hybrid_fixedstand_pitch ? kFixedstandPose[j] : kPose[j / 4];
         const auto modelName = path.filename().string();
-        use_standing_cycle_feedback = hybrid_fixedstand_cycle_motion && modelName == "pure_hybrid_gait_key3.onnx";
+        use_standing_cycle_feedback = hybrid_fixedstand_cycle_motion &&
+            (modelName == "pure_hybrid_gait_key3.onnx" || modelName == "pure_hybrid_gait_key4.onnx");
         const bool key3ForwardHold = contract == kHybridVelocityOnlyId && sha == kKey3Checkpoint &&
                                      modelName == "pure_hybrid_gait_key3.onnx";
         const bool key9ForwardHold = equal_hybrid_phases && sha == kKey9Checkpoint &&
