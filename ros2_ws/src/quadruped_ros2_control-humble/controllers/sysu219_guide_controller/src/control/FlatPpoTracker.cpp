@@ -35,6 +35,7 @@ constexpr std::array<double, 12> kFixedstandPose{
     -1.53, -1.53, -1.30, -1.30,
 };
 constexpr double kRadiansPerDegree = 0.017453292519943295;
+constexpr double kTwoPi = 360.0 * kRadiansPerDegree;
 constexpr double kFixedstandStandingSpeed = 0.035;
 constexpr double kFixedstandStandingYawRate = 3.0 * kRadiansPerDegree;
 constexpr double kFixedstandStandingPitch = -2.0 * kRadiansPerDegree;
@@ -55,6 +56,8 @@ constexpr char kHybridVelocityOnlyId[] = "sysu219.pure_hybrid_gait74.velocity_od
 constexpr char kHybridVelocityOnlyContract[] = "52c68f5e7fba8c69ff1140794f2bac13e23cdca91c81ff0f112e4dbf4e0e644d";
 constexpr char kHybridFixedstandPitchId[] = "sysu219.pure_hybrid_gait75.fixedstand_pitch.v1";
 constexpr char kHybridFixedstandPitchContract[] = "cd690d6f22412a2d663720b7517318be589660969053c731376e9937ee147644";
+constexpr char kHybridFixedstandCycleMotionId[] = "sysu219.pure_hybrid_gait79.fixedstand_cycle_motion.v1";
+constexpr char kHybridFixedstandCycleMotionContract[] = "547b5f81139309b4cfc94fa788ff49d42ffbc384c6ca3b01436da2bb5d60c71d";
 constexpr char kHybridFilteredOdometryId[] = "sysu219.pure_hybrid_gait75.filtered_odom.v1";
 constexpr char kHybridFilteredOdometryContract[] = "40935967948bccd657c3cbdee7e6d9980e0d7d62d90ebadcdf581ac8dafce298";
 constexpr char kHybridXYHoldId[] = "sysu219.pure_hybrid_gait75.xy_hold.v1";
@@ -69,6 +72,8 @@ constexpr std::size_t kProprioceptionWidth = 45;  // All feedback and past actio
 constexpr std::size_t kLocalGaitWidth = kProprioceptionWidth + 26;
 constexpr std::size_t kHybridPositionWidth = kLocalGaitWidth + 3;
 constexpr std::size_t kHybridVelocityOnlyWidth = kLocalGaitWidth + 3;
+constexpr std::size_t kHybridFixedstandPitchWidth = kHybridVelocityOnlyWidth + 1;
+constexpr std::size_t kHybridFixedstandCycleMotionWidth = kHybridFixedstandPitchWidth + 4;
 constexpr std::size_t kHybridVelocityWidth = kHybridPositionWidth + 3;
 constexpr std::size_t kHybridFilteredOdometryWidth = kLocalGaitWidth + 4;
 
@@ -277,6 +282,93 @@ private:
     bool seedPending_ = true;
     bool active_ = false;
 };
+
+bool isFixedstandStandingCommand(const Eigen::Vector3d& command) {
+    return command.head<2>().cwiseAbs().maxCoeff() <= kFixedstandStandingSpeed &&
+           std::abs(command.z()) <= kFixedstandStandingYawRate;
+}
+
+class StandingCycleMotion {
+public:
+    void reset() {
+        next_ = count_ = 0;
+        standing_since_ns_ = -1;
+        heading_active_ = false;
+        command_path_.setZero();
+    }
+
+    std::array<float, 4> update(const Eigen::Vector2d& position, double yaw, const Eigen::Vector3d& command,
+                                std::int64_t elapsed_ns, std::int64_t period_ns) {
+        const bool standing = count_ != 0 && isFixedstandStandingCommand(command);
+        const bool entering_standing = standing && standing_since_ns_ < 0;
+        if (entering_standing) standing_since_ns_ = elapsed_ns;
+        if (!standing) standing_since_ns_ = -1;
+
+        std::array<float, 4> observation{};
+        const bool heading_hold = standing && command.z() == 0.;
+        if (heading_hold && !heading_active_) heading_reference_ = yaw;
+        if (heading_hold) observation[0] = static_cast<float>(std::remainder(heading_reference_ - yaw, kTwoPi));
+        heading_active_ = heading_hold;
+
+        const auto capacity = history_.size();
+        if (count_ == 0) {
+            unwrapped_yaw_ = yaw;
+        } else {
+            const double yaw_change = std::remainder(yaw - previous_yaw_, kTwoPi);
+            unwrapped_yaw_ += yaw_change;
+            const double midpoint_yaw = entering_standing ? yaw : yaw - 0.5 * yaw_change;
+            const std::int64_t previous_ns = history_[(next_ + capacity - 1) % capacity].elapsed_ns;
+            const double dt = static_cast<double>(elapsed_ns - previous_ns) * kSecondsPerNanosecond;
+            // The previous policy command was held during the interval that just ended.
+            const double c = std::cos(midpoint_yaw), s = std::sin(midpoint_yaw);
+            const Eigen::Vector3d world_command(c * previous_command_.x() - s * previous_command_.y(),
+                                               s * previous_command_.x() + c * previous_command_.y(),
+                                               previous_command_.z());
+            command_path_ += dt * world_command;
+        }
+        previous_yaw_ = yaw;
+        previous_command_ = command;
+        // InEKF projects the deployed pose to the current control stamp.
+        const Eigen::Vector3d residual = Eigen::Vector3d(position.x(), position.y(), unwrapped_yaw_) - command_path_;
+
+        if (standing && elapsed_ns - standing_since_ns_ >= period_ns) {
+            const std::int64_t target_ns = elapsed_ns - period_ns;
+            const auto oldest = (next_ + capacity - count_) % capacity;
+            for (std::size_t i = 1; i < count_; ++i) {
+                const auto& before = history_[(oldest + i - 1) % capacity];
+                const auto& after = history_[(oldest + i) % capacity];
+                if (target_ns < before.elapsed_ns || target_ns > after.elapsed_ns) continue;
+                const double fraction = static_cast<double>(target_ns - before.elapsed_ns) /
+                                        static_cast<double>(after.elapsed_ns - before.elapsed_ns);
+                const Eigen::Vector3d previous = before.residual + fraction * (after.residual - before.residual);
+                const Eigen::Vector3d rate = (residual - previous) /
+                                             (static_cast<double>(period_ns) * kSecondsPerNanosecond);
+                const double c = std::cos(yaw), s = std::sin(yaw);
+                observation[1] = static_cast<float>(c * rate.x() + s * rate.y());
+                observation[2] = static_cast<float>(-s * rate.x() + c * rate.y());
+                observation[3] = static_cast<float>(rate.z());
+                break;
+            }
+        }
+        history_[next_] = {elapsed_ns, residual};
+        next_ = (next_ + 1) % capacity;
+        count_ = std::min(count_ + 1, capacity);
+        return observation;
+    }
+
+private:
+    struct Sample {
+        std::int64_t elapsed_ns;
+        Eigen::Vector3d residual;
+    };
+    std::array<Sample, 36> history_{};  // 0.650 s at 50 Hz plus interpolation endpoints.
+    std::size_t next_ = 0, count_ = 0;
+    std::int64_t standing_since_ns_ = -1;
+    Eigen::Vector3d previous_command_ = Eigen::Vector3d::Zero();
+    Eigen::Vector3d command_path_ = Eigen::Vector3d::Zero();
+    double previous_yaw_ = 0., unwrapped_yaw_ = 0., heading_reference_ = 0.;
+    bool heading_active_ = false;
+};
 }
 
 struct FlatPpoTracker::Impl {
@@ -301,7 +393,7 @@ struct FlatPpoTracker::Impl {
     std::array<double, 12> firstPole{}, smoothedPos{};
     SmoothGaitReference smoothReference;
     LocalGaitReference localReference;
-    std::array<float, kHybridVelocityWidth> obs{};
+    std::array<float, kHybridFixedstandCycleMotionWidth> obs{};
     std::array<float, 12> raw{};
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "sysu219_mpc_ppo"};
     Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
@@ -310,6 +402,7 @@ struct FlatPpoTracker::Impl {
     bool started = false, fault = false, inferred = false;
     bool equal_hybrid_phases = false, hybrid_velocity = false, hybrid_filtered_odometry = false;
     bool hybrid_xy_hold = false, hybrid_velocity_only = false, hybrid_fixedstand_pitch = false;
+    bool hybrid_fixedstand_cycle_motion = false;
     double elapsed = 0., sinceInference = 0., blend = 0.;
     double sinceHostTick = 0.;
     std::int64_t nextHybridPolicyNs = 0, previousHybridPolicyNs = 0;
@@ -320,6 +413,7 @@ struct FlatPpoTracker::Impl {
     std::array<float, 4> hybridOdometryFirstPole{}, hybridOdometrySecondPole{};
     std::array<float, 3> hybridFilteredVelocity{};
     double fixedstandPitchTarget = 0.;
+    StandingCycleMotion standingCycleMotion;
     PlanarOdometryHold planarHold;
     double transition, entryTolerance, entrySpeed, maxDt;
 
@@ -365,7 +459,9 @@ struct FlatPpoTracker::Impl {
         const auto fingerprint = metadata(meta, "sysu219.contract_sha256");
         const auto contract = metadata(meta, "sysu219.contract_id");
         hybrid_velocity = mode == Mode::HybridGait && contract == kHybridVelocityGaitId;
-        hybrid_fixedstand_pitch = mode == Mode::HybridGait && contract == kHybridFixedstandPitchId;
+        hybrid_fixedstand_cycle_motion = mode == Mode::HybridGait && contract == kHybridFixedstandCycleMotionId;
+        hybrid_fixedstand_pitch = hybrid_fixedstand_cycle_motion ||
+            (mode == Mode::HybridGait && contract == kHybridFixedstandPitchId);
         hybrid_velocity_only = hybrid_fixedstand_pitch || (mode == Mode::HybridGait && contract == kHybridVelocityOnlyId);
         hybrid_xy_hold = mode == Mode::HybridGait && contract == kHybridXYHoldId;
         hybrid_filtered_odometry = hybrid_xy_hold || (mode == Mode::HybridGait && contract == kHybridFilteredOdometryId);
@@ -375,6 +471,10 @@ struct FlatPpoTracker::Impl {
             policy.fingerprint = hybrid_xy_hold ? kHybridXYHoldContract : kHybridFilteredOdometryContract;
             if (lateralObservationTrial) policy.fingerprint = kHybridXYHoldObservationTrialContract;
             policy.width = kHybridFilteredOdometryWidth;
+        } else if (hybrid_fixedstand_cycle_motion) {
+            policy.id = kHybridFixedstandCycleMotionId;
+            policy.fingerprint = kHybridFixedstandCycleMotionContract;
+            policy.width = kHybridFixedstandCycleMotionWidth;
         } else if (hybrid_velocity_only) {
             policy.id = hybrid_fixedstand_pitch ? kHybridFixedstandPitchId : kHybridVelocityOnlyId;
             policy.fingerprint = hybrid_fixedstand_pitch ? kHybridFixedstandPitchContract : kHybridVelocityOnlyContract;
@@ -458,7 +558,7 @@ struct FlatPpoTracker::Impl {
         }
         const bool forwardHold = planarHold.usesForwardHold();
         if (mode == Mode::HybridGait && (!hybrid || (!hybrid_velocity_only && !hybrid->position.allFinite()) ||
-                (forwardHold && !hybrid->position.head<2>().allFinite()) ||
+                ((forwardHold || hybrid_fixedstand_cycle_motion) && !hybrid->position.head<2>().allFinite()) ||
                 ((hybrid_velocity || hybrid_velocity_only) && !hybrid->velocity.allFinite()) ||
                 (hybrid_filtered_odometry && !hybrid->velocity.head<2>().allFinite()) ||
                 !std::isfinite(hybrid->yaw) || hybrid->elapsed_ns < 0 ||
@@ -630,12 +730,18 @@ struct FlatPpoTracker::Impl {
                     }
                     std::copy(hybridFilteredVelocity.begin(), hybridFilteredVelocity.end(), obs.begin() + kLocalGaitWidth);
                     if (hybrid_fixedstand_pitch) {
-                        const bool standing = bounded.head<2>().cwiseAbs().maxCoeff() <= kFixedstandStandingSpeed &&
-                                              std::abs(bounded.z()) <= kFixedstandStandingYawRate;
-                        const double desiredPitch = standing ? kFixedstandStandingPitch : 0.;
+                        const bool standing = isFixedstandStandingCommand(bounded);
+                        const double desiredPitch = standing && !hybrid_fixedstand_cycle_motion
+                            ? kFixedstandStandingPitch : 0.;
                         const double maxStep = started ? kFixedstandPitchSlew * interval : 0.;
                         fixedstandPitchTarget += std::clamp(desiredPitch - fixedstandPitchTarget, -maxStep, maxStep);
                         obs[kHybridVelocityOnlyWidth] = static_cast<float>(fixedstandPitchTarget);
+                    }
+                    if (hybrid_fixedstand_cycle_motion) {
+                        const auto period_ns = std::llround(hybrid->wave.getGaitPeriod() / kSecondsPerNanosecond);
+                        const auto motion = standingCycleMotion.update(
+                            hybrid->position.head<2>(), hybrid->yaw, bounded, hybrid->elapsed_ns, period_ns);
+                        std::copy(motion.begin(), motion.end(), obs.begin() + kHybridFixedstandPitchWidth);
                     }
                 } else {
                     std::copy(measured.begin(), measured.end(), obs.begin() + kHybridPositionWidth);
@@ -753,6 +859,7 @@ void FlatPpoTracker::reset() {
     impl_->hybridOdometrySecondPole.fill(0.f);
     impl_->hybridFilteredVelocity.fill(0.f);
     impl_->fixedstandPitchTarget = 0.;
+    impl_->standingCycleMotion.reset();
     impl_->planarHold.reset();
     impl_->raw.fill(0.f);
 }

@@ -428,7 +428,7 @@ Visualization Manager:
       Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Name: 策略水平速度（10 Hz 低通）
+      Name: 策略速度（10 Hz 和整周期）
       Namespaces:
         ppo_filtered_horizontal_velocity: true
       Topic:

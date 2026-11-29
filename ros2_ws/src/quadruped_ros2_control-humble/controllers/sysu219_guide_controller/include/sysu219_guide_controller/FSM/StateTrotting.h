@@ -49,12 +49,24 @@ private:
         double lx = 0.0, ly = 0.0, rx = 0.0;
         std::chrono::steady_clock::time_point received_at{};
     };
+    struct CyclePoseSample {
+        std::int64_t elapsed_ns;
+        Eigen::Vector2d position;
+        double yaw;
+    };
+    struct CycleRates {
+        Eigen::Vector2d velocity = Eigen::Vector2d::Zero();
+        double yaw_rate = 0.0;
+    };
     using Reference = std_msgs::msg::Float64MultiArray;
     Vec3 requestedVelocityBody() const;
     void updateMotion(double dt);
     bool updatePlan(double now, const Vec34& measured_feet);
     void publishTrottingActive();
-    void publishFilteredVelocity(const rclcpp::Time& time, const Vec3& position, const Vec3& rawVelocity, double yaw);
+    void recordCyclePose(const Eigen::Vector2d& position, double yaw);
+    bool readCycleRates(const Eigen::Vector2d& position, double yaw, double period_s, CycleRates& rates) const;
+    void publishVelocityMarkers(const rclcpp::Time& time, const Vec3& position, const Vec3& raw_velocity,
+                                double yaw, double gait_period_s);
     void publishReference(double now, const Vec34& feet_body);
     void fail(const char* reason);
 
@@ -76,8 +88,11 @@ private:
         std::make_shared<realtime_tools::RealtimeBuffer<MotionInput>>();
     rclcpp::Subscription<control_input_msgs::msg::Inputs>::SharedPtr motion_subscription_;
     std::unique_ptr<realtime_tools::RealtimePublisher<std_msgs::msg::Empty>> trotting_active_;
-    std::unique_ptr<realtime_tools::RealtimePublisher<visualization_msgs::msg::MarkerArray>> filtered_velocity_pub_;
+    std::unique_ptr<realtime_tools::RealtimePublisher<visualization_msgs::msg::MarkerArray>> velocity_markers_pub_;
     std::int64_t last_velocity_label_ns_ = -1;
+    // At one sample per 4 ms, this covers the 0.975 s legacy cycle plus interpolation endpoints.
+    std::array<CyclePoseSample, 256> cycle_poses_{};
+    std::size_t next_cycle_pose_ = 0, cycle_pose_count_ = 0;
     rclcpp::Publisher<Reference>::SharedPtr reference_pub_;
     std::unique_ptr<realtime_tools::RealtimePublisher<Reference>> realtime_pub_;
     std::chrono::steady_clock::time_point entry_at_;

@@ -6,6 +6,7 @@
 #include <exception>
 #include <string>
 #include <utility>
+#include <geometry_msgs/msg/point.hpp>
 #include <rclcpp/create_publisher.hpp>
 
 #include "sysu219_guide_controller/common/mathTools.h"
@@ -16,10 +17,83 @@ constexpr double kSolvePeriod = 0.008;       // original 125 Hz MPC
 constexpr double kPredictionStep = 0.020;    // original 20 ms MPC grid
 constexpr double kMaxPlanAge = 0.020;       // one policy interval
 constexpr double kGaitHeight = 0.07;
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kDegreesPerRadian = 180.0 / kPi;
+constexpr double kNanosecondsPerSecond = 1.0e9;
+constexpr std::int64_t kCyclePoseIntervalNs = 4'000'000;
 constexpr std::int64_t kVelocityLabelPeriodNs = 100'000'000;
-constexpr std::size_t kVelocityLabelCapacity = 96;
+constexpr std::size_t kVelocityLabelCapacity = 160;
+constexpr std::size_t kYawArcSegments = 12;
 using VelocityMarker = visualization_msgs::msg::Marker;
 using VelocityMarkers = visualization_msgs::msg::MarkerArray;
+
+double unwrapYaw(double yaw, double reference) {
+    return reference + std::remainder(yaw - reference, 2.0 * kPi);
+}
+
+void updateVelocityArrow(VelocityMarker& marker, const rclcpp::Time& time, const Vec3& position,
+                         const Eigen::Vector2d& velocity, double height, double length_per_speed) {
+    marker.header.stamp = time;
+    const double speed = std::hypot(velocity.x(), velocity.y());
+    if (!std::isfinite(speed) || speed < 0.001) {
+        marker.action = VelocityMarker::DELETE;
+        return;
+    }
+    marker.action = VelocityMarker::ADD;
+    const double length = std::min(length_per_speed * speed, 1.20);
+    const double scale = length / speed;
+    auto& start = marker.points[0];
+    start.x = position.x();
+    start.y = position.y();
+    start.z = position.z() + height;
+    auto& end = marker.points[1];
+    end = start;
+    end.x += scale * velocity.x();
+    end.y += scale * velocity.y();
+    marker.scale.x = std::min(0.018, 0.25 * length);
+    marker.scale.y = std::min(0.048, 0.60 * length);
+    marker.scale.z = std::min(0.065, 0.40 * length);
+}
+
+void updateYawArc(VelocityMarker& marker, const rclcpp::Time& time, const Vec3& position,
+                  double yaw, double yaw_rate) {
+    marker.header.stamp = time;
+    if (std::abs(yaw_rate) * kDegreesPerRadian < 0.1) {
+        marker.action = VelocityMarker::DELETE;
+        return;
+    }
+    marker.action = VelocityMarker::ADD;
+    constexpr double radius = 0.30;
+    const double sweep = std::clamp(8.0 * yaw_rate, -0.75 * kPi, 0.75 * kPi);
+    const double arc_length = radius * std::abs(sweep);
+    marker.scale.x = std::min(0.012, 0.20 * arc_length);
+    const auto point_at = [&](double angle) {
+        geometry_msgs::msg::Point point;
+        point.x = position.x() + radius * std::cos(angle);
+        point.y = position.y() + radius * std::sin(angle);
+        point.z = position.z() + 0.18;
+        return point;
+    };
+    auto tip = point_at(yaw);
+    for (std::size_t i = 0; i < kYawArcSegments; ++i) {
+        marker.points[2 * i] = tip;
+        tip = point_at(yaw + sweep * static_cast<double>(i + 1) / kYawArcSegments);
+        marker.points[2 * i + 1] = tip;
+    }
+    const double end_angle = yaw + sweep;
+    const double c = std::cos(end_angle), s = std::sin(end_angle);
+    const double head_length = std::min(0.06, 0.40 * arc_length);
+    const double signed_head = std::copysign(head_length, sweep);
+    const double half_width = 0.45 * head_length;
+    for (std::size_t i = 0; i < 2; ++i) {
+        auto wing = tip;
+        const double side = i == 0 ? -half_width : half_width;
+        wing.x += signed_head * s + side * c;
+        wing.y -= signed_head * c - side * s;
+        marker.points[2 * (kYawArcSegments + i)] = wing;
+        marker.points[2 * (kYawArcSegments + i) + 1] = tip;
+    }
+}
 }
 
 StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& components, bool pure_gait,
@@ -58,9 +132,9 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
     if (hybrid_gait_) {
         auto publisher = rclcpp::create_publisher<VelocityMarkers>(
             interfaces.node, "/ppo/filtered_horizontal_velocity", rclcpp::QoS(1).reliable());
-        filtered_velocity_pub_ = std::make_unique<realtime_tools::RealtimePublisher<VelocityMarkers>>(publisher);
-        auto& markers = filtered_velocity_pub_->msg_.markers;
-        markers.resize(2);
+        velocity_markers_pub_ = std::make_unique<realtime_tools::RealtimePublisher<VelocityMarkers>>(publisher);
+        auto& markers = velocity_markers_pub_->msg_.markers;
+        markers.resize(4);
         auto& marker = markers[0];
         marker.header.frame_id = "world";
         marker.ns = "ppo_filtered_horizontal_velocity";
@@ -87,6 +161,22 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
         label.color.a = 1.0f;
         label.lifetime = marker.lifetime;
         label.text.reserve(kVelocityLabelCapacity);
+
+        auto& cycle = markers[2];
+        cycle = marker;
+        cycle.id = 2;
+        cycle.color.r = 0.35f;
+        cycle.color.g = 1.0f;
+        cycle.color.b = 0.40f;
+
+        auto& yaw_marker = markers[3];
+        yaw_marker = marker;
+        yaw_marker.id = 3;
+        yaw_marker.type = VelocityMarker::LINE_LIST;
+        yaw_marker.color.r = 0.80f;
+        yaw_marker.color.g = 0.55f;
+        yaw_marker.color.b = 1.0f;
+        yaw_marker.points.resize(2 * (kYawArcSegments + 2));
     }
     if (pure_gait_) return;
     gait_ = std::make_unique<GaitGenerator>(components, this);
@@ -138,6 +228,7 @@ void StateTrotting::enter() {
     fault_ = false;
     last_plan_s_ = last_tick_s_ = -1.0;
     last_velocity_label_ns_ = -1;
+    next_cycle_pose_ = cycle_pose_count_ = 0;
     entry_at_ = std::chrono::steady_clock::now();
     last_plan_contact_.setZero();
     contact_.setOnes();
@@ -272,9 +363,10 @@ void StateTrotting::run(const rclcpp::Time& time, const rclcpp::Duration& period
                 fail("hybrid gait actor rejected synchronized phase, odometry or action");
                 return;
             }
+            recordCyclePose(position.head<2>(), yaw);
             if (active_tracker_->didInfer()) {
                 publishTrottingActive();
-                publishFilteredVelocity(time, position, velocity, yaw);
+                publishVelocityMarkers(time, position, velocity, yaw, wave.getGaitPeriod());
             }
             first_ = false;
             return;
@@ -368,49 +460,98 @@ void StateTrotting::publishTrottingActive() {
     if (trotting_active_->trylock()) trotting_active_->unlockAndPublish();
 }
 
-void StateTrotting::publishFilteredVelocity(const rclcpp::Time& time, const Vec3& position,
-                                            const Vec3& rawVelocity, double yaw) {
-    Eigen::Vector2d velocity;
-    if (!filtered_velocity_pub_ || !position.allFinite() ||
-        !active_tracker_->readFilteredHorizontalVelocity(velocity) || !filtered_velocity_pub_->trylock()) return;
-
-    auto& markers = filtered_velocity_pub_->msg_.markers;
-    auto& marker = markers[0];
-    marker.header.stamp = time;
-    const double speed = std::hypot(velocity.x(), velocity.y());
-    marker.action = speed >= 0.001 ? VelocityMarker::ADD : VelocityMarker::DELETE;
-    if (marker.action == VelocityMarker::ADD) {
-        const double length = std::min(6.0 * speed, 1.20);
-        const double scale = length / speed;
-        const double c = std::cos(yaw), s = std::sin(yaw);
-        auto& start = marker.points[0];
-        start.x = position.x();
-        start.y = position.y();
-        start.z = position.z() + 0.36;
-        auto& end = marker.points[1];
-        end = start;
-        // Rotate the exact heading-frame policy inputs back into the display frame.
-        end.x += scale * (c * velocity.x() - s * velocity.y());
-        end.y += scale * (s * velocity.x() + c * velocity.y());
-        marker.scale.x = std::min(0.018, 0.25 * length);
-        marker.scale.y = std::min(0.048, 0.60 * length);
-        marker.scale.z = std::min(0.065, 0.40 * length);
+void StateTrotting::recordCyclePose(const Eigen::Vector2d& position, double yaw) {
+    if (!position.allFinite() || !std::isfinite(yaw)) {
+        next_cycle_pose_ = cycle_pose_count_ = 0;
+        return;
     }
+    const auto capacity = cycle_poses_.size();
+    if (cycle_pose_count_ > 0) {
+        const auto& last = cycle_poses_[(next_cycle_pose_ + capacity - 1) % capacity];
+        if (gait_elapsed_ns_ / kCyclePoseIntervalNs == last.elapsed_ns / kCyclePoseIntervalNs) return;
+        yaw = unwrapYaw(yaw, last.yaw);
+    }
+    cycle_poses_[next_cycle_pose_] = {gait_elapsed_ns_, position, yaw};
+    next_cycle_pose_ = (next_cycle_pose_ + 1) % capacity;
+    cycle_pose_count_ = std::min(cycle_pose_count_ + 1, capacity);
+}
+
+bool StateTrotting::readCycleRates(const Eigen::Vector2d& position, double yaw, double period_s,
+                                  CycleRates& rates) const {
+    if (cycle_pose_count_ < 2) return false;
+    // Match WaveGenerator's integer period, so the lookback lands at the same gait phase.
+    const auto period_ns = std::llround(period_s * kNanosecondsPerSecond);
+    const auto target_ns = gait_elapsed_ns_ - period_ns;
+    const auto capacity = cycle_poses_.size();
+    const auto oldest = (next_cycle_pose_ + capacity - cycle_pose_count_) % capacity;
+    const auto sample = [&](std::size_t offset) -> const CyclePoseSample& {
+        return cycle_poses_[(oldest + offset) % capacity];
+    };
+    std::size_t left = 0, right = cycle_pose_count_ - 1;
+    if (target_ns < sample(left).elapsed_ns || target_ns > sample(right).elapsed_ns) return false;
+    while (right - left > 1) {
+        const auto mid = left + (right - left) / 2;
+        if (sample(mid).elapsed_ns <= target_ns) left = mid;
+        else right = mid;
+    }
+    const auto& before = sample(left);
+    const auto& after = sample(right);
+    const double fraction = static_cast<double>(target_ns - before.elapsed_ns) /
+                            static_cast<double>(after.elapsed_ns - before.elapsed_ns);
+    const Eigen::Vector2d previous = before.position + fraction * (after.position - before.position);
+    const double previous_yaw = before.yaw + fraction * (after.yaw - before.yaw);
+    const double current_yaw = unwrapYaw(yaw, sample(cycle_pose_count_ - 1).yaw);
+    const double duration = static_cast<double>(period_ns) / kNanosecondsPerSecond;
+    const Eigen::Vector2d velocity = (position - previous) / duration;
+    const double yaw_rate = (current_yaw - previous_yaw) / duration;
+    if (!velocity.allFinite() || !std::isfinite(yaw_rate)) return false;
+    rates = {velocity, yaw_rate};
+    return true;
+}
+
+void StateTrotting::publishVelocityMarkers(const rclcpp::Time& time, const Vec3& position,
+                                          const Vec3& raw_velocity, double yaw, double gait_period_s) {
+    if (!velocity_markers_pub_ || !position.allFinite() || !velocity_markers_pub_->trylock()) return;
+
+    Eigen::Vector2d filtered_velocity = Eigen::Vector2d::Zero();
+    Eigen::Vector2d heading_velocity;
+    const bool has_filtered = active_tracker_->readFilteredHorizontalVelocity(heading_velocity);
+    if (has_filtered) {
+        const double c = std::cos(yaw), s = std::sin(yaw);
+        filtered_velocity << c * heading_velocity.x() - s * heading_velocity.y(),
+                             s * heading_velocity.x() + c * heading_velocity.y();
+    }
+    CycleRates cycle_rates;
+    const bool has_cycle = readCycleRates(position.head<2>(), yaw, gait_period_s, cycle_rates);
+
+    auto& markers = velocity_markers_pub_->msg_.markers;
+    updateVelocityArrow(markers[0], time, position, filtered_velocity, 0.36, 6.0);
+    updateVelocityArrow(markers[2], time, position, cycle_rates.velocity, 0.46, 10.0);
+    updateYawArc(markers[3], time, position, yaw, cycle_rates.yaw_rate);
 
     auto& label = markers[1];
     label.header.stamp = time;
     label.pose.position.x = position.x();
     label.pose.position.y = position.y();
-    label.pose.position.z = position.z() + 0.49;
+    label.pose.position.z = position.z() + 0.59;
     const auto now_ns = time.nanoseconds();
     if (last_velocity_label_ns_ < 0 || now_ns - last_velocity_label_ns_ >= kVelocityLabelPeriodNs) {
         char text[kVelocityLabelCapacity];
-        const double rawSpeed = std::hypot(rawVelocity.x(), rawVelocity.y());
-        std::snprintf(text, sizeof(text), "InEKF %.1f  |  10 Hz %.1f cm/s", 100.0 * rawSpeed, 100.0 * speed);
+        char raw[24] = "--", filtered[24] = "--", cycle[24] = "--", yaw_rate[24] = "--";
+        const double raw_speed = std::hypot(raw_velocity.x(), raw_velocity.y());
+        if (std::isfinite(raw_speed)) std::snprintf(raw, sizeof(raw), "%.1f", 100.0 * raw_speed);
+        if (has_filtered) std::snprintf(filtered, sizeof(filtered), "%.1f", 100.0 * filtered_velocity.norm());
+        if (has_cycle) {
+            std::snprintf(cycle, sizeof(cycle), "%.1f", 100.0 * cycle_rates.velocity.norm());
+            const double yaw_deg_s = cycle_rates.yaw_rate * kDegreesPerRadian;
+            std::snprintf(yaw_rate, sizeof(yaw_rate), "%+.1f", std::abs(yaw_deg_s) < 0.05 ? 0.0 : yaw_deg_s);
+        }
+        std::snprintf(text, sizeof(text), "InEKF %s  |  10 Hz %s  |  Cycle %s cm/s\nCycle yaw %s deg/s",
+                      raw, filtered, cycle, yaw_rate);
         label.text = text;
         last_velocity_label_ns_ = now_ns;
     }
-    filtered_velocity_pub_->unlockAndPublish();
+    velocity_markers_pub_->unlockAndPublish();
 }
 
 void StateTrotting::publishReference(double now, const Vec34& feet_body) {
