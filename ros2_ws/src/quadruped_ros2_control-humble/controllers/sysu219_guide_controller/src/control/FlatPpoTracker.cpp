@@ -34,7 +34,11 @@ constexpr std::array<double, 12> kFixedstandPose{
     0.90, 0.90, 0.90, 0.90,
     -1.53, -1.53, -1.30, -1.30,
 };
-constexpr double kFixedstandLateralSpeedLimit = 0.035;
+constexpr double kRadiansPerDegree = 0.017453292519943295;
+constexpr double kFixedstandStandingSpeed = 0.035;
+constexpr double kFixedstandStandingYawRate = 3.0 * kRadiansPerDegree;
+constexpr double kFixedstandStandingPitch = -2.0 * kRadiansPerDegree;
+constexpr double kFixedstandPitchSlew = 0.9 * kRadiansPerDegree;
 constexpr std::array<double, 3> kLow{-0.863, -2.1, -2.818}, kHigh{0.863, 4.501, -0.888};
 constexpr std::array<double, 3> kCommandLimit{0.5, 0.05, 0.5};
 // Intersection of the actor, URDF and downstream leg PD controller limits.
@@ -315,6 +319,7 @@ struct FlatPpoTracker::Impl {
     double hybridEntryYaw = 0.;
     std::array<float, 4> hybridOdometryFirstPole{}, hybridOdometrySecondPole{};
     std::array<float, 3> hybridFilteredVelocity{};
+    double fixedstandPitchTarget = 0.;
     PlanarOdometryHold planarHold;
     double transition, entryTolerance, entrySpeed, maxDt;
 
@@ -430,7 +435,7 @@ struct FlatPpoTracker::Impl {
     }
 
     double lateralSpeedLimit() const {
-        if (hybrid_fixedstand_pitch) return kFixedstandLateralSpeedLimit;
+        if (hybrid_fixedstand_pitch) return kFixedstandStandingSpeed;
         return hybrid_xy_hold ? kHybridLateralSpeedLimit : 0.;
     }
 
@@ -624,7 +629,14 @@ struct FlatPpoTracker::Impl {
                             hybridFilteredVelocity[i] += kHybridVelocityOnlyAlpha * (measured[i] - hybridFilteredVelocity[i]);
                     }
                     std::copy(hybridFilteredVelocity.begin(), hybridFilteredVelocity.end(), obs.begin() + kLocalGaitWidth);
-                    if (hybrid_fixedstand_pitch) obs[kHybridVelocityOnlyWidth] = 0.f;  // Target pitch in radians.
+                    if (hybrid_fixedstand_pitch) {
+                        const bool standing = bounded.head<2>().cwiseAbs().maxCoeff() <= kFixedstandStandingSpeed &&
+                                              std::abs(bounded.z()) <= kFixedstandStandingYawRate;
+                        const double desiredPitch = standing ? kFixedstandStandingPitch : 0.;
+                        const double maxStep = started ? kFixedstandPitchSlew * interval : 0.;
+                        fixedstandPitchTarget += std::clamp(desiredPitch - fixedstandPitchTarget, -maxStep, maxStep);
+                        obs[kHybridVelocityOnlyWidth] = static_cast<float>(fixedstandPitchTarget);
+                    }
                 } else {
                     std::copy(measured.begin(), measured.end(), obs.begin() + kHybridPositionWidth);
                 }
@@ -734,6 +746,7 @@ void FlatPpoTracker::reset() {
     impl_->hybridOdometryFirstPole.fill(0.f);
     impl_->hybridOdometrySecondPole.fill(0.f);
     impl_->hybridFilteredVelocity.fill(0.f);
+    impl_->fixedstandPitchTarget = 0.;
     impl_->planarHold.reset();
     impl_->raw.fill(0.f);
 }
