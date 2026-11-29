@@ -406,6 +406,7 @@ Visualization Manager:
       Namespaces:
         body: true
         legs: true
+        inekf_horizontal_velocity: true
         velocity_0.4s: false
         trajectory_60s: false
         shadow_axes: false

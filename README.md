@@ -78,6 +78,10 @@ ros2 launch sysu219_guide_controller robot_hardware.launch.py policy:=hybrid rvi
 ros2 launch sysu219_guide_controller gazebo.launch.py policy:=hybrid
 ```
 
+## RViz 水平速度
+
+真机和 Gazebo 的 RViz 都会在机身上方显示原 InEKF 的水平速度。青色箭头沿世界系 XY 速度方向，速度每增加 1 cm/s，画面中的箭头加长 3 cm，最长 0.90 m。标注显示合速度、带符号的 `vx`、`vy` 和相对世界系 +X 的方向角。低于 0.1 cm/s 时保留速度文字。可在“里程计对照”显示项下切换 `inekf_horizontal_velocity`。
+
 ## 键盘
 
 另开一个终端，按上面的步骤加载同一工作区，再运行。
