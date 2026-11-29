@@ -1,7 +1,6 @@
 #include "sysu219_guide_controller/control/FlatPpoTracker.h"
 
 #include "controller_common/CtrlInterfaces.h"
-#include "sysu219_guide_controller/control/CycleRateFilter.h"
 #include "sysu219_guide_controller/control/LocalGaitReference.h"
 #include "sysu219_guide_controller/gait/WaveGenerator.h"
 #include <ament_index_cpp/get_package_share_directory.hpp>
@@ -296,7 +295,7 @@ public:
         standing_since_ns_ = -1;
         heading_active_ = false;
         command_path_.setZero();
-        resetRateFilter();
+        cycle_rate_seeded_ = false;
     }
 
     std::array<float, 4> update(const Eigen::Vector2d& position, double yaw, const Eigen::Vector3d& command,
@@ -346,18 +345,25 @@ public:
                 const Eigen::Vector3d previous = before.residual + fraction * (after.residual - before.residual);
                 const Eigen::Vector3d rate = (residual - previous) /
                                              (static_cast<double>(period_ns) * kSecondsPerNanosecond);
-                if (const auto filtered = filterRate(rate, elapsed_ns)) {
-                    const double c = std::cos(yaw), s = std::sin(yaw);
-                    observation[1] = static_cast<float>(c * filtered->x() + s * filtered->y());
-                    observation[2] = static_cast<float>(-s * filtered->x() + c * filtered->y());
-                    observation[3] = static_cast<float>(filtered->z());
+                const double c = std::cos(yaw), s = std::sin(yaw);
+                const Eigen::Vector3d heading_rate(c * rate.x() + s * rate.y(),
+                                                  -s * rate.x() + c * rate.y(), rate.z());
+                if (cycle_rate_seeded_) {
+                    const double alpha = kHybridVelocityOnlyAlpha;
+                    filtered_cycle_rate_ += alpha * (heading_rate - filtered_cycle_rate_);
+                } else {
+                    filtered_cycle_rate_ = heading_rate;
+                    cycle_rate_seeded_ = true;
                 }
+                observation[1] = static_cast<float>(filtered_cycle_rate_.x());
+                observation[2] = static_cast<float>(filtered_cycle_rate_.y());
+                observation[3] = static_cast<float>(filtered_cycle_rate_.z());
                 cycle_ready = true;
                 break;
             }
         }
         // Keep the trained inactive value and do not carry filter state across standing intervals.
-        if (!cycle_ready) resetRateFilter();
+        if (!cycle_ready) cycle_rate_seeded_ = false;
         history_[next_] = {elapsed_ns, residual};
         next_ = (next_ + 1) % capacity;
         count_ = std::min(count_ + 1, capacity);
@@ -365,24 +371,6 @@ public:
     }
 
 private:
-    void resetRateFilter() {
-        rate_median_seeded_ = false;
-        rate_filter_.reset();
-    }
-
-    std::optional<Eigen::Vector3d> filterRate(const Eigen::Vector3d& rate, std::int64_t time_ns) {
-        if (!rate_median_seeded_) {
-            older_rate_ = previous_rate_ = rate;
-            rate_median_seeded_ = true;
-        }
-        // Remove one-frame spikes before accumulating the sliding mean.
-        const Eigen::Vector3d median =
-            rate.cwiseMax(older_rate_.cwiseMin(previous_rate_)).cwiseMin(older_rate_.cwiseMax(previous_rate_));
-        older_rate_ = previous_rate_;
-        previous_rate_ = rate;
-        return rate_filter_.update(median, time_ns);
-    }
-
     struct Sample {
         std::int64_t elapsed_ns;
         Eigen::Vector3d residual;
@@ -394,10 +382,8 @@ private:
     Eigen::Vector3d command_path_ = Eigen::Vector3d::Zero();
     double previous_yaw_ = 0., unwrapped_yaw_ = 0., heading_reference_ = 0.;
     bool heading_active_ = false;
-    bool rate_median_seeded_ = false;
-    Eigen::Vector3d older_rate_ = Eigen::Vector3d::Zero();
-    Eigen::Vector3d previous_rate_ = Eigen::Vector3d::Zero();
-    sysu219_guide_controller::CycleRateFilter rate_filter_;
+    bool cycle_rate_seeded_ = false;
+    Eigen::Vector3d filtered_cycle_rate_ = Eigen::Vector3d::Zero();
 };
 }
 
@@ -433,6 +419,7 @@ struct FlatPpoTracker::Impl {
     bool equal_hybrid_phases = false, hybrid_velocity = false, hybrid_filtered_odometry = false;
     bool hybrid_xy_hold = false, hybrid_velocity_only = false, hybrid_fixedstand_pitch = false;
     bool hybrid_fixedstand_cycle_motion = false;
+    bool use_standing_cycle_feedback = false;
     double elapsed = 0., sinceInference = 0., blend = 0.;
     double sinceHostTick = 0.;
     std::int64_t nextHybridPolicyNs = 0, previousHybridPolicyNs = 0;
@@ -525,6 +512,7 @@ struct FlatPpoTracker::Impl {
         for (std::size_t j = 0; j < nominalPose.size(); ++j)
             nominalPose[j] = hybrid_fixedstand_pitch ? kFixedstandPose[j] : kPose[j / 4];
         const auto modelName = path.filename().string();
+        use_standing_cycle_feedback = hybrid_fixedstand_cycle_motion && modelName == "pure_hybrid_gait_key3.onnx";
         const bool key3ForwardHold = contract == kHybridVelocityOnlyId && sha == kKey3Checkpoint &&
                                      modelName == "pure_hybrid_gait_key3.onnx";
         const bool key9ForwardHold = equal_hybrid_phases && sha == kKey9Checkpoint &&
@@ -767,7 +755,12 @@ struct FlatPpoTracker::Impl {
                         fixedstandPitchTarget += std::clamp(desiredPitch - fixedstandPitchTarget, -maxStep, maxStep);
                         obs[kHybridVelocityOnlyWidth] = static_cast<float>(fixedstandPitchTarget);
                     }
-                    if (hybrid_fixedstand_cycle_motion) {
+                    if (use_standing_cycle_feedback) {
+                        const auto period_ns = std::llround(hybrid->wave.getGaitPeriod() / kSecondsPerNanosecond);
+                        const auto motion = standingCycleMotion.update(
+                            hybrid->position.head<2>(), hybrid->yaw, bounded, hybrid->elapsed_ns, period_ns);
+                        std::copy(motion.begin(), motion.end(), obs.begin() + kHybridFixedstandPitchWidth);
+                    } else if (hybrid_fixedstand_cycle_motion) {
                         // Key 7 diagnostic: zero heading error and all three cycle-rate inputs.
                         std::fill(obs.begin() + kHybridFixedstandPitchWidth, obs.end(), 0.0f);
                     }
