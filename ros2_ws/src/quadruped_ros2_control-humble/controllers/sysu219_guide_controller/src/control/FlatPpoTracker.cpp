@@ -1,6 +1,7 @@
 #include "sysu219_guide_controller/control/FlatPpoTracker.h"
 
 #include "controller_common/CtrlInterfaces.h"
+#include "sysu219_guide_controller/control/CycleRateFilter.h"
 #include "sysu219_guide_controller/control/LocalGaitReference.h"
 #include "sysu219_guide_controller/gait/WaveGenerator.h"
 #include <ament_index_cpp/get_package_share_directory.hpp>
@@ -295,6 +296,7 @@ public:
         standing_since_ns_ = -1;
         heading_active_ = false;
         command_path_.setZero();
+        resetRateFilter();
     }
 
     std::array<float, 4> update(const Eigen::Vector2d& position, double yaw, const Eigen::Vector3d& command,
@@ -331,6 +333,7 @@ public:
         // InEKF projects the deployed pose to the current control stamp.
         const Eigen::Vector3d residual = Eigen::Vector3d(position.x(), position.y(), unwrapped_yaw_) - command_path_;
 
+        bool cycle_ready = false;
         if (standing && elapsed_ns - standing_since_ns_ >= period_ns) {
             const std::int64_t target_ns = elapsed_ns - period_ns;
             const auto oldest = (next_ + capacity - count_) % capacity;
@@ -343,13 +346,17 @@ public:
                 const Eigen::Vector3d previous = before.residual + fraction * (after.residual - before.residual);
                 const Eigen::Vector3d rate = (residual - previous) /
                                              (static_cast<double>(period_ns) * kSecondsPerNanosecond);
+                const Eigen::Vector3d filtered = filterRate(rate, elapsed_ns);
                 const double c = std::cos(yaw), s = std::sin(yaw);
-                observation[1] = static_cast<float>(c * rate.x() + s * rate.y());
-                observation[2] = static_cast<float>(-s * rate.x() + c * rate.y());
-                observation[3] = static_cast<float>(rate.z());
+                observation[1] = static_cast<float>(c * filtered.x() + s * filtered.y());
+                observation[2] = static_cast<float>(-s * filtered.x() + c * filtered.y());
+                observation[3] = static_cast<float>(filtered.z());
+                cycle_ready = true;
                 break;
             }
         }
+        // Keep the trained inactive value and do not carry filter state across standing intervals.
+        if (!cycle_ready) resetRateFilter();
         history_[next_] = {elapsed_ns, residual};
         next_ = (next_ + 1) % capacity;
         count_ = std::min(count_ + 1, capacity);
@@ -357,6 +364,24 @@ public:
     }
 
 private:
+    void resetRateFilter() {
+        rate_median_seeded_ = false;
+        rate_filter_.reset();
+    }
+
+    Eigen::Vector3d filterRate(const Eigen::Vector3d& rate, std::int64_t time_ns) {
+        if (!rate_median_seeded_) {
+            older_rate_ = previous_rate_ = rate;
+            rate_median_seeded_ = true;
+        }
+        // Reject one-frame spikes before they can open up the adaptive filter.
+        const Eigen::Vector3d median =
+            rate.cwiseMax(older_rate_.cwiseMin(previous_rate_)).cwiseMin(older_rate_.cwiseMax(previous_rate_));
+        older_rate_ = previous_rate_;
+        previous_rate_ = rate;
+        return rate_filter_.update(median, time_ns);
+    }
+
     struct Sample {
         std::int64_t elapsed_ns;
         Eigen::Vector3d residual;
@@ -368,6 +393,10 @@ private:
     Eigen::Vector3d command_path_ = Eigen::Vector3d::Zero();
     double previous_yaw_ = 0., unwrapped_yaw_ = 0., heading_reference_ = 0.;
     bool heading_active_ = false;
+    bool rate_median_seeded_ = false;
+    Eigen::Vector3d older_rate_ = Eigen::Vector3d::Zero();
+    Eigen::Vector3d previous_rate_ = Eigen::Vector3d::Zero();
+    sysu219_guide_controller::CycleRateFilter rate_filter_;
 };
 }
 
