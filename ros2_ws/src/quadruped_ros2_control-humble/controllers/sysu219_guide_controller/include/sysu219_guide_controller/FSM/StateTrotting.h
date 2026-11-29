@@ -58,15 +58,21 @@ private:
         Eigen::Vector2d velocity = Eigen::Vector2d::Zero();
         double yaw_rate = 0.0;
     };
+    struct CycleRateSample {
+        std::int64_t time_ns;
+        Eigen::Vector3d rate;
+        Eigen::Vector3d integral;
+    };
     using Reference = std_msgs::msg::Float64MultiArray;
     Vec3 requestedVelocityBody() const;
     void updateMotion(double dt);
     bool updatePlan(double now, const Vec34& measured_feet);
     void publishTrottingActive();
     void resetCycleDisplay();
+    void resetCycleDisplayAverage();
     void recordCyclePose(const Eigen::Vector2d& position, double yaw);
     bool readCycleRates(double period_s, CycleRates& rates) const;
-    CycleRates smoothCycleDisplay(const CycleRates& rates, std::int64_t time_ns);
+    bool smoothCycleDisplay(const CycleRates& rates, std::int64_t time_ns, CycleRates& display);
     void publishVelocityMarkers(const rclcpp::Time& time, const Vec3& position, const Vec3& raw_velocity,
                                 double yaw, double gait_period_s);
     void publishReference(double now, const Vec34& feet_body);
@@ -98,8 +104,11 @@ private:
     // At one sample per 4 ms, this covers the 0.975 s legacy cycle plus interpolation endpoints.
     std::array<CyclePoseSample, 256> cycle_poses_{};
     std::size_t next_cycle_pose_ = 0, cycle_pose_count_ = 0;
-    CycleRates previous_cycle_rates_, cycle_rate_derivative_, displayed_cycle_rates_;
-    std::int64_t last_cycle_display_ns_ = -1;
+    // One inference per nominal 20 ms bin, plus room for the moving window's boundary.
+    std::array<CycleRateSample, 256> cycle_rate_history_{};
+    std::size_t next_cycle_rate_ = 0, cycle_rate_count_ = 0;
+    Eigen::Vector3d cycle_display_rate_ = Eigen::Vector3d::Zero();
+    bool cycle_display_seeded_ = false;
     rclcpp::Publisher<Reference>::SharedPtr reference_pub_;
     std::unique_ptr<realtime_tools::RealtimePublisher<Reference>> realtime_pub_;
     std::chrono::steady_clock::time_point entry_at_;

@@ -21,11 +21,8 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kDegreesPerRadian = 180.0 / kPi;
 constexpr double kNanosecondsPerSecond = 1.0e9;
 constexpr std::int64_t kCyclePoseIntervalNs = 4'000'000;
-constexpr double kCycleDisplayMinCutoffHz = 0.40;
-constexpr double kCycleDisplayMaxCutoffHz = 6.0;
-constexpr double kCycleDisplayDerivativeCutoffHz = 0.8;
-constexpr double kCycleDisplayLinearGain = 10.0;  // Hz per m/s².
-constexpr double kCycleDisplayYawGain = 0.20;    // Hz per deg/s².
+constexpr std::int64_t kCycleDisplayWindowNs = 5'000'000'000;
+constexpr double kCycleDisplayTimeConstantS = 1.0;
 constexpr std::int64_t kVelocityLabelPeriodNs = 100'000'000;
 constexpr std::size_t kVelocityLabelCapacity = 160;
 constexpr std::size_t kYawArcSegments = 12;
@@ -467,7 +464,12 @@ void StateTrotting::publishTrottingActive() {
 void StateTrotting::resetCycleDisplay() {
     next_raw_cycle_pose_ = raw_cycle_pose_count_ = 0;
     next_cycle_pose_ = cycle_pose_count_ = 0;
-    last_cycle_display_ns_ = -1;
+    resetCycleDisplayAverage();
+}
+
+void StateTrotting::resetCycleDisplayAverage() {
+    next_cycle_rate_ = cycle_rate_count_ = 0;
+    cycle_display_seeded_ = false;
 }
 
 void StateTrotting::recordCyclePose(const Eigen::Vector2d& position, double yaw) {
@@ -538,47 +540,75 @@ bool StateTrotting::readCycleRates(double period_s, CycleRates& rates) const {
     return true;
 }
 
-StateTrotting::CycleRates StateTrotting::smoothCycleDisplay(const CycleRates& rates, std::int64_t time_ns) {
-    const auto previous_ns = last_cycle_display_ns_;
-    last_cycle_display_ns_ = time_ns;
-    if (previous_ns < 0 || time_ns <= previous_ns) {
-        previous_cycle_rates_ = displayed_cycle_rates_ = rates;
-        cycle_rate_derivative_ = {};
-        return rates;
+bool StateTrotting::smoothCycleDisplay(const CycleRates& rates, std::int64_t time_ns, CycleRates& display) {
+    const auto capacity = cycle_rate_history_.size();
+    const Eigen::Vector3d rate(rates.velocity.x(), rates.velocity.y(), rates.yaw_rate);
+    Eigen::Vector3d integral = Eigen::Vector3d::Zero();
+    double dt = 0.;
+    if (cycle_rate_count_ > 0) {
+        const auto& last = cycle_rate_history_[(next_cycle_rate_ + capacity - 1) % capacity];
+        if (time_ns <= last.time_ns) {
+            resetCycleDisplayAverage();
+        } else {
+            dt = static_cast<double>(time_ns - last.time_ns) / kNanosecondsPerSecond;
+            integral = last.integral + 0.5 * dt * (last.rate + rate);
+        }
     }
+    cycle_rate_history_[next_cycle_rate_] = {time_ns, rate, integral};
+    next_cycle_rate_ = (next_cycle_rate_ + 1) % capacity;
+    cycle_rate_count_ = std::min(cycle_rate_count_ + 1, capacity);
 
-    const double dt = static_cast<double>(time_ns - previous_ns) / kNanosecondsPerSecond;
-    const auto alpha = [dt](double cutoff_hz) { return -std::expm1(-2.0 * kPi * cutoff_hz * dt); };
-    const double derivative_alpha = alpha(kCycleDisplayDerivativeCutoffHz);
-    const Eigen::Vector2d linear_change = (rates.velocity - previous_cycle_rates_.velocity) / dt;
-    const double yaw_change = (rates.yaw_rate - previous_cycle_rates_.yaw_rate) / dt;
-    cycle_rate_derivative_.velocity += derivative_alpha * (linear_change - cycle_rate_derivative_.velocity);
-    cycle_rate_derivative_.yaw_rate += derivative_alpha * (yaw_change - cycle_rate_derivative_.yaw_rate);
-    previous_cycle_rates_ = rates;
+    const auto oldest = (next_cycle_rate_ + capacity - cycle_rate_count_) % capacity;
+    const auto sample = [&](std::size_t offset) -> const CycleRateSample& {
+        return cycle_rate_history_[(oldest + offset) % capacity];
+    };
+    const auto target_ns = time_ns - kCycleDisplayWindowNs;
+    if (target_ns < sample(0).time_ns) return false;
+    std::size_t left = 0, right = cycle_rate_count_ - 1;
+    while (right - left > 1) {
+        const auto middle = left + (right - left) / 2;
+        if (sample(middle).time_ns <= target_ns) left = middle;
+        else right = middle;
+    }
+    const auto& before = sample(left);
+    const auto& after = sample(right);
+    const auto partial_ns = target_ns - before.time_ns;
+    const double fraction = static_cast<double>(partial_ns) / static_cast<double>(after.time_ns - before.time_ns);
+    const Eigen::Vector3d boundary_rate = before.rate + fraction * (after.rate - before.rate);
+    const double partial_s = static_cast<double>(partial_ns) / kNanosecondsPerSecond;
+    const Eigen::Vector3d boundary_integral = before.integral + 0.5 * partial_s * (before.rate + boundary_rate);
+    const Eigen::Vector3d mean = (integral - boundary_integral) /
+                                 (static_cast<double>(kCycleDisplayWindowNs) / kNanosecondsPerSecond);
 
-    // One Euro style cutoff adaptation. Share one gain across XY to preserve direction.
-    const double linear_cutoff = std::min(kCycleDisplayMaxCutoffHz,
-        kCycleDisplayMinCutoffHz + kCycleDisplayLinearGain * cycle_rate_derivative_.velocity.norm());
-    const double yaw_cutoff = std::min(kCycleDisplayMaxCutoffHz,
-        kCycleDisplayMinCutoffHz + kCycleDisplayYawGain * kDegreesPerRadian * std::abs(cycle_rate_derivative_.yaw_rate));
-    displayed_cycle_rates_.velocity += alpha(linear_cutoff) * (rates.velocity - displayed_cycle_rates_.velocity);
-    displayed_cycle_rates_.yaw_rate += alpha(yaw_cutoff) * (rates.yaw_rate - displayed_cycle_rates_.yaw_rate);
-    return displayed_cycle_rates_;
+    if (!cycle_display_seeded_) {
+        cycle_display_rate_ = mean;
+        cycle_display_seeded_ = true;
+    } else {
+        const double alpha = -std::expm1(-dt / kCycleDisplayTimeConstantS);
+        cycle_display_rate_ += alpha * (mean - cycle_display_rate_);
+    }
+    display.velocity = cycle_display_rate_.head<2>();
+    display.yaw_rate = cycle_display_rate_.z();
+    return true;
 }
 
 void StateTrotting::publishVelocityMarkers(const rclcpp::Time& time, const Vec3& position,
                                           const Vec3& raw_velocity, double yaw, double gait_period_s) {
-    if (!velocity_markers_pub_ || !position.allFinite()) return;
+    if (!velocity_markers_pub_) return;
+    if (!position.allFinite()) {
+        resetCycleDisplayAverage();
+        return;
+    }
     const auto now_ns = time.nanoseconds();
+    CycleRates measured_cycle_rates;
     CycleRates cycle_rates;
-    const bool has_cycle = readCycleRates(gait_period_s, cycle_rates);
+    const bool has_cycle_sample = readCycleRates(gait_period_s, measured_cycle_rates);
+    const bool has_cycle = has_cycle_sample && smoothCycleDisplay(measured_cycle_rates, now_ns, cycle_rates);
+    if (!has_cycle_sample) resetCycleDisplayAverage();
     Vec3 cycle_position = position;
     if (has_cycle) {
-        cycle_rates = smoothCycleDisplay(cycle_rates, now_ns);
         const auto capacity = cycle_poses_.size();
         cycle_position.head<2>() = cycle_poses_[(next_cycle_pose_ + capacity - 1) % capacity].position;
-    } else {
-        last_cycle_display_ns_ = -1;
     }
     if (!velocity_markers_pub_->trylock()) return;
 
