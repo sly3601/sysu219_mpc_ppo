@@ -8,6 +8,7 @@
 #include <chrono>
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <vector>
 #include <controller_common/common/enumClass.h>
 #include <sysu219_guide_controller/common/mathTypes.h>
@@ -24,6 +25,8 @@ public:
     static constexpr double kLegacyTrotStanceRatio = 2.0 / 3.0;
     static constexpr double kDiagonalTrotPeriod = 0.650;
     static constexpr double kDiagonalTrotStanceRatio = 0.5;
+    static constexpr double kSlowWalkPeriod = 1.500;
+    static constexpr double kSlowWalkStanceRatio = 1.175 / kSlowWalkPeriod;
 
     struct TrotSample {
         double cycle;
@@ -32,6 +35,7 @@ public:
     };
 
     WaveGenerator(double period, double st_ratio, const Vec4 &bias);
+    static std::shared_ptr<WaveGenerator> makeSlowWalk();
 
     ~WaveGenerator() = default;
 

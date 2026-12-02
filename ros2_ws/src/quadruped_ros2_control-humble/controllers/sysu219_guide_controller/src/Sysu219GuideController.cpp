@@ -469,6 +469,7 @@ namespace sysu219_guide_controller
             auto_declare<bool>("smooth_gait_ppo", false);
             auto_declare<bool>("local_gait_ppo", false);
             auto_declare<bool>("hybrid_gait_ppo", false);
+            auto_declare<std::string>("rl_hybrid_profile", "");
             auto_declare<bool>("gazebo_stand_only", false);
             auto_declare<bool>("mpc_ppo_foot_tracking", false);
             auto_declare<int>("rl_policy_id", 3);
@@ -553,6 +554,12 @@ namespace sysu219_guide_controller
         smooth_gait_ppo_ = get_node()->get_parameter("smooth_gait_ppo").as_bool();
         local_gait_ppo_ = get_node()->get_parameter("local_gait_ppo").as_bool();
         hybrid_gait_ppo_ = get_node()->get_parameter("hybrid_gait_ppo").as_bool();
+        const auto hybrid_profile = get_node()->get_parameter("rl_hybrid_profile").as_string();
+        if (!hybrid_profile.empty() && (!hybrid_gait_ppo_ ||
+                (hybrid_profile != "slow_walk" && hybrid_profile != "history_slow_walk"))) {
+            RCLCPP_ERROR(get_node()->get_logger(), "Invalid hybrid PPO profile: %s", hybrid_profile.c_str());
+            return CallbackReturn::ERROR;
+        }
         if (hybrid_gait_ppo_ && (!pure_gait_ppo_ || local_gait_ppo_ || smooth_gait_ppo_ ||
                 gazebo_stand_only_ || odometry_source_ != "inekf" || ctrl_interfaces_.frequency_ != 250)) {
             RCLCPP_ERROR(get_node()->get_logger(), "Hybrid PPO requires its own pure gait mode, original InEKF and a 250 Hz main controller");
@@ -812,14 +819,18 @@ namespace sysu219_guide_controller
             ctrl_interfaces_, stand_pos_, stand_kp_, stand_kd_, hybrid_gait_ppo_);
         if (!gazebo_stand_only_) {
             state_list_.trotting = std::make_shared<StateTrotting>(
-                ctrl_interfaces_, ctrl_component_, pure_gait_ppo_, smooth_gait_ppo_, local_gait_ppo_, hybrid_gait_ppo_);
+                ctrl_interfaces_, ctrl_component_, pure_gait_ppo_, smooth_gait_ppo_, local_gait_ppo_, hybrid_gait_ppo_,
+                get_node()->get_parameter("rl_hybrid_profile").as_string());
             if ((smooth_gait_ppo_ || local_gait_ppo_ || hybrid_gait_ppo_) && !state_list_.trotting->primaryPolicyReady()) {
                 RCLCPP_ERROR(get_node()->get_logger(), "Could not load the %s PPO controller",
                              hybrid_gait_ppo_ ? "hybrid" : local_gait_ppo_ ? "71-input local" : "74-input smooth");
                 return CallbackReturn::ERROR;
             }
-            if (hybrid_gait_ppo_)
-                ctrl_component_.wave_generator_ = makeTrotWave(state_list_.trotting->usesEqualHybridPhases());
+            if (hybrid_gait_ppo_) {
+                ctrl_component_.wave_generator_ = state_list_.trotting->usesSlowWalk()
+                    ? WaveGenerator::makeSlowWalk()
+                    : makeTrotWave(state_list_.trotting->usesEqualHybridPhases());
+            }
         }
         if (legacyStatesEnabled()) {
             state_list_.swingTest = std::make_shared<StateSwingTest>(ctrl_interfaces_, ctrl_component_);

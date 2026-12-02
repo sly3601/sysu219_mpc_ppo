@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import runpy
 import sys
 from pathlib import Path
 
@@ -33,10 +34,16 @@ PURE_POLICIES = {
     'smooth': ('pure_smooth_gait_ppo', 'sysu219.pure_gait74.v1', 74),
     'local': ('pure_local_gait_ppo', 'sysu219.pure_local_gait71.v1', 71),
     'hybrid': ('pure_hybrid_gait_ppo', 'sysu219.pure_hybrid_gait74.v1', 74),
+    'slow_walk': ('pure_slow_walk_ppo', 'sysu219.pure_hybrid_gait76.slow_walk.v1', 76),
+    'history_slow_walk': ('pure_history_slow_walk_ppo', 'sysu219.pure_hybrid_gait76.slow_walk_history_velocity.v1', 76),
 }
 
 
 def require_pure_policy(model_dir, kind='pure'):
+    if kind in ('slow_walk', 'history_slow_walk'):
+        bundle = runpy.run_path(str(Path(__file__).resolve().with_name('slow_walk_bundle.py')))
+        bundle['require_slow_walk_bundle'](model_dir, kind)
+        return
     name, contract_id, width = PURE_POLICIES[kind]
     model = model_dir / f'{name}.onnx'
     manifest = model.with_suffix('.json')

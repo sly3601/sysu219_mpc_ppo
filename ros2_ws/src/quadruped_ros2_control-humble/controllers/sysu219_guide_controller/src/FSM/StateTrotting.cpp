@@ -96,7 +96,8 @@ void updateYawArc(VelocityMarker& marker, const rclcpp::Time& time, const Vec3& 
 }
 
 StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& components, bool pure_gait,
-                             bool smooth_gait, bool local_gait, bool hybrid_gait)
+                             bool smooth_gait, bool local_gait, bool hybrid_gait,
+                             const std::string& hybrid_profile)
     : FSMState(FSMStateName::TROTTING, "ppo_trotting", interfaces),
       components_(components), pure_gait_(pure_gait), smooth_gait_(smooth_gait), local_gait_(local_gait),
       hybrid_gait_(hybrid_gait), tracker_(interfaces, hybrid_gait_ ? FlatPpoTracker::Mode::HybridGait :
@@ -104,19 +105,25 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
           smooth_gait_ ? FlatPpoTracker::Mode::SmoothGait :
           pure_gait_ ? FlatPpoTracker::Mode::PureGait :
           (interfaces.node->get_parameter("mpc_ppo_foot_tracking").as_bool() ?
-               FlatPpoTracker::Mode::FootTrackingMpc : FlatPpoTracker::Mode::FlatMpc)),
+               FlatPpoTracker::Mode::FootTrackingMpc : FlatPpoTracker::Mode::FlatMpc),
+          hybrid_profile == "slow_walk" ? "pure_slow_walk_ppo.onnx" :
+          hybrid_profile == "history_slow_walk" ? "pure_history_slow_walk_ppo.onnx" : ""),
       active_tracker_(hybrid_gait_ ? nullptr : &tracker_),
       stand_(interfaces.node->get_parameter("stand_pos").as_double_array()) {
-    if (hybrid_gait_ && tracker_.ready()) {
+    if (hybrid_gait_ && tracker_.ready() && hybrid_profile.empty()) {
         for (std::size_t i = 0; i < hybrid_policy_keys_.size(); ++i) {
-            const auto name = "pure_hybrid_gait_key" + std::to_string(hybrid_policy_keys_[i]) + ".onnx";
+            const int key = hybrid_policy_keys_[i];
+            const auto name = "pure_hybrid_gait_key" + std::to_string(key) + ".onnx";
             auto slot = std::make_unique<FlatPpoTracker>(interfaces, FlatPpoTracker::Mode::HybridGait, name);
             if (!slot->ready()) continue;
-            if (slot->usesEqualHybridPhases() != tracker_.usesEqualHybridPhases()) {
+            const bool slow_walk_slot = key == 4 && slot->usesSlowWalk();
+            if (!slow_walk_slot && (slot->usesSlowWalk() ||
+                    slot->usesEqualHybridPhases() != tracker_.usesEqualHybridPhases())) {
                 RCLCPP_WARN(interfaces.node->get_logger(), "Ignoring %s: incompatible shared gait clock",
                             name.c_str());
                 continue;
             }
+            if (slow_walk_slot) slow_walk_slot_wave_ = WaveGenerator::makeSlowWalk();
             hybrid_trackers_[i] = std::move(slot);
         }
     }
@@ -128,6 +135,17 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
     auto status = rclcpp::create_publisher<std_msgs::msg::Empty>(
         interfaces.node, "/trotting_active", rclcpp::QoS(1).best_effort());
     trotting_active_ = std::make_unique<realtime_tools::RealtimePublisher<std_msgs::msg::Empty>>(status);
+    if (usesSlowWalk() || slow_walk_slot_wave_) {
+        auto publisher = rclcpp::create_publisher<Reference>(
+            interfaces.node, "/sysu219/history_velocity_comparison", rclcpp::QoS(20).best_effort());
+        history_velocity_pub_ = std::make_unique<realtime_tools::RealtimePublisher<Reference>>(publisher);
+        auto& msg = history_velocity_pub_->msg_;
+        msg.data.resize(8);
+        msg.layout.dim.resize(1);
+        msg.layout.dim[0].size = msg.layout.dim[0].stride = msg.data.size();
+        msg.layout.dim[0].label =
+            "stamp_s,command_vx_m_s,inekf_vx_m_s,inekf_vy_m_s,estimate_vx_m_s,estimate_vy_m_s,actor_vx_m_s,actor_vy_m_s";
+    }
     if (hybrid_gait_) {
         auto publisher = rclcpp::create_publisher<VelocityMarkers>(
             interfaces.node, "/ppo/filtered_horizontal_velocity", rclcpp::QoS(1).reliable());
@@ -196,6 +214,12 @@ bool StateTrotting::isHybridPolicyKey(int key) {
 
 bool StateTrotting::selectHybridPolicy(int key) {
     if (!hybrid_gait_) return false;
+    if (usesSlowWalk()) {
+        if (key != 4 || !tracker_.ready()) return false;
+        active_tracker_ = &tracker_;
+        selected_key_ = key;
+        return true;
+    }
     const auto found = std::find(hybrid_policy_keys_.begin(), hybrid_policy_keys_.end(), key);
     if (found == hybrid_policy_keys_.end()) return false;
     auto* slot = hybrid_trackers_[found - hybrid_policy_keys_.begin()].get();
@@ -219,7 +243,18 @@ void StateTrotting::updateSynchronizedGaitClock(const rclcpp::Time& time, const 
     // State estimation and both gait paths sample the same first trotting tick.
     if (first_) gait_start_ns_ = time.nanoseconds();
     gait_elapsed_ns_ = std::max<std::int64_t>(0, time.nanoseconds() - gait_start_ns_);
-    components_.wave_generator_->updateSynchronizedTrot(gait_elapsed_ns_, period.seconds());
+    auto& wave = *components_.wave_generator_;
+    wave.updateSynchronizedTrot(gait_elapsed_ns_, period.seconds());
+    if (active_tracker_ && active_tracker_->usesSlowWalk()) {
+        // A slow-walk swing is only allowed if the preceding policy preview latched it.
+        const auto& preview = active_tracker_->slowWalkPreviewContacts();
+        for (std::size_t leg = 0; leg < preview.size(); ++leg) {
+            if (preview[leg] && !wave.contact_(leg)) {
+                wave.contact_(leg) = 1;
+                wave.phase_(leg) = 0.5;
+            }
+        }
+    }
 }
 
 void StateTrotting::enter() {
@@ -237,8 +272,13 @@ void StateTrotting::enter() {
         fail("actor or joint feedback unavailable at entry");
         return;
     }
+    if (slow_walk_slot_wave_ && active_tracker_->usesSlowWalk()) {
+        components_.wave_generator_.swap(slow_walk_slot_wave_);
+        slow_walk_slot_active_ = true;
+    }
     if (hybrid_gait_)
-        RCLCPP_INFO(ctrl_interfaces_.node->get_logger(), "[PPO_TROTTING] entered with policy key %d", selected_key_);
+        RCLCPP_INFO(ctrl_interfaces_.node->get_logger(), "[PPO_TROTTING] entered with policy key %d, period %.3f s",
+                    selected_key_, components_.wave_generator_->getGaitPeriod());
     if (local_gait_) return;
     components_.wave_generator_->status_ = WaveStatus::STANCE_ALL;
     if (pure_gait_) return;
@@ -366,6 +406,7 @@ void StateTrotting::run(const rclcpp::Time& time, const rclcpp::Duration& period
             if (active_tracker_->didInfer()) {
                 publishTrottingActive();
                 publishVelocityMarkers(time, position, velocity, yaw, wave.getGaitPeriod());
+                publishHistoryVelocityComparison(time);
             }
             first_ = false;
             return;
@@ -457,6 +498,18 @@ void StateTrotting::run(const rclcpp::Time& time, const rclcpp::Duration& period
 
 void StateTrotting::publishTrottingActive() {
     if (trotting_active_->trylock()) trotting_active_->unlockAndPublish();
+}
+
+void StateTrotting::publishHistoryVelocityComparison(const rclcpp::Time& time) {
+    if (!history_velocity_pub_) return;
+    Eigen::Vector2d inekf, estimate, actor;
+    double command_vx = 0.;
+    if (!active_tracker_->readHistoryVelocityComparison(inekf, estimate, command_vx) ||
+        !active_tracker_->readFilteredHorizontalVelocity(actor) || !history_velocity_pub_->trylock()) return;
+    const std::array<double, 8> values{
+        time.seconds(), command_vx, inekf.x(), inekf.y(), estimate.x(), estimate.y(), actor.x(), actor.y()};
+    std::copy(values.begin(), values.end(), history_velocity_pub_->msg_.data.begin());
+    history_velocity_pub_->unlockAndPublish();
 }
 
 void StateTrotting::resetCycleDisplay() {
@@ -616,6 +669,10 @@ void StateTrotting::fail(const char* reason) {
 
 void StateTrotting::exit() {
     if (active_tracker_) active_tracker_->reset();
+    if (slow_walk_slot_active_) {
+        components_.wave_generator_.swap(slow_walk_slot_wave_);
+        slow_walk_slot_active_ = false;
+    }
     if (hybrid_gait_) {
         active_tracker_ = nullptr;
         selected_key_ = 0;

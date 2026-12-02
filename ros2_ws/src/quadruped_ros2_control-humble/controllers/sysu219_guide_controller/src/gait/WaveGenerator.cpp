@@ -38,6 +38,11 @@ WaveGenerator::WaveGenerator(const double period, const double st_ratio, const V
     }
 }
 
+std::shared_ptr<WaveGenerator> WaveGenerator::makeSlowWalk() {
+    return std::make_shared<WaveGenerator>(kSlowWalkPeriod, kSlowWalkStanceRatio,
+                                           Vec4(0.5, 0., 0.25, 0.75));  // FR, FL, RR, RL
+}
+
 void WaveGenerator::startTrotFromStand() {
     if (st_ratio_ == kDiagonalTrotStanceRatio) {
         updateSynchronizedTrot(0, control_dt_);

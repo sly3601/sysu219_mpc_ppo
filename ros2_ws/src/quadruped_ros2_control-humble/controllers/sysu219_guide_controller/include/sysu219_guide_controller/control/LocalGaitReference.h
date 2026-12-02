@@ -9,6 +9,10 @@
 // Leg order is FR, FL, RR, RL. Position and velocity refer to the foot-link centers.
 class LocalGaitReference {
 public:
+    explicit LocalGaitReference(double nominal_x_offset = 0.) : nominal_x_offset_(nominal_x_offset) {}
+
+    static constexpr double nominalZ() { return kNominalZ; }
+
     void reset() {
         phase_ = kHalfCycle;
         filtered_command_.setZero();
@@ -48,8 +52,9 @@ private:
         reference[1] = static_cast<float>(std::cos(angle));
         for (std::size_t leg = 0; leg < kFeet.size(); ++leg) {
             const FootCenter& foot = kFeet[leg];
+            const double foot_x = foot.x + nominal_x_offset_;
             const double vx = filtered_command_.x() - filtered_command_.z() * foot.y;
-            const double vy = filtered_command_.y() + filtered_command_.z() * foot.x;
+            const double vy = filtered_command_.y() + filtered_command_.z() * foot_x;
             const double u = next_phase[leg];
             double offset, speed;
             double z = kNominalZ, vz = 0.0;
@@ -66,7 +71,7 @@ private:
                 vz = 0.5 * kTau * kHeight / swing_time * std::sin(kTau * u);
             }
             const std::size_t index = 3 * leg;
-            reference[2 + index] = static_cast<float>(foot.x + vx * offset);
+            reference[2 + index] = static_cast<float>(foot_x + vx * offset);
             reference[3 + index] = static_cast<float>(foot.y + vy * offset);
             reference[4 + index] = static_cast<float>(z);
             reference[14 + index] = static_cast<float>(vx * speed);
@@ -100,4 +105,5 @@ private:
 
     int phase_ = kHalfCycle;
     Eigen::Vector3d filtered_command_ = Eigen::Vector3d::Zero();
+    double nominal_x_offset_;
 };

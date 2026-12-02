@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <control_input_msgs/msg/inputs.hpp>
@@ -24,7 +25,8 @@
 class StateTrotting final : public FSMState {
 public:
     StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& components, bool pure_gait,
-                  bool smooth_gait = false, bool local_gait = false, bool hybrid_gait = false);
+                  bool smooth_gait = false, bool local_gait = false, bool hybrid_gait = false,
+                  const std::string& hybrid_profile = {});
     void enter() override;
     void updateSynchronizedGaitClock(const rclcpp::Time& time, const rclcpp::Duration& period);
     void run(const rclcpp::Time& time, const rclcpp::Duration& period) override;
@@ -35,6 +37,7 @@ public:
     bool ready() const { return active_tracker_ && active_tracker_->ready(); }
     bool primaryPolicyReady() const { return tracker_.ready(); }
     bool usesEqualHybridPhases() const { return tracker_.usesEqualHybridPhases(); }
+    bool usesSlowWalk() const { return tracker_.usesSlowWalk(); }
     static bool isHybridPolicyKey(int key);
     bool selectHybridPolicy(int key);
     bool jointFeedbackValid() const;
@@ -64,6 +67,7 @@ private:
     void updateMotion(double dt);
     bool updatePlan(double now, const Vec34& measured_feet);
     void publishTrottingActive();
+    void publishHistoryVelocityComparison(const rclcpp::Time& time);
     void resetCycleDisplay();
     void recordCyclePose(const Eigen::Vector2d& position, double yaw);
     bool readCycleRates(double period_s, CycleRates& rates) const;
@@ -81,6 +85,9 @@ private:
     FlatPpoTracker tracker_;
     static constexpr std::array<int, 6> hybrid_policy_keys_{3, 4, 5, 6, 7, 9};
     std::array<std::unique_ptr<FlatPpoTracker>, hybrid_policy_keys_.size()> hybrid_trackers_;
+    // Swapped with the primary wave only while running the slow-walk slot.
+    std::shared_ptr<WaveGenerator> slow_walk_slot_wave_;
+    bool slow_walk_slot_active_ = false;
     FlatPpoTracker* active_tracker_;
     int selected_key_ = 0;
     std::unique_ptr<quadruped_controller::FootMarkerPublisher> markers_;
@@ -91,12 +98,13 @@ private:
     rclcpp::Subscription<control_input_msgs::msg::Inputs>::SharedPtr motion_subscription_;
     std::unique_ptr<realtime_tools::RealtimePublisher<std_msgs::msg::Empty>> trotting_active_;
     std::unique_ptr<realtime_tools::RealtimePublisher<visualization_msgs::msg::MarkerArray>> velocity_markers_pub_;
+    std::unique_ptr<realtime_tools::RealtimePublisher<Reference>> history_velocity_pub_;
     std::int64_t last_velocity_label_ns_ = -1;
     static constexpr std::size_t kCycleMedianSamples = 7;
     std::array<CyclePoseSample, kCycleMedianSamples> raw_cycle_poses_{};
     std::size_t next_raw_cycle_pose_ = 0, raw_cycle_pose_count_ = 0;
-    // At one sample per 4 ms, this covers the 0.975 s legacy cycle plus interpolation endpoints.
-    std::array<CyclePoseSample, 256> cycle_poses_{};
+    // At one sample per 4 ms, cover the 1.5 s slow-walk cycle plus interpolation endpoints.
+    std::array<CyclePoseSample, 384> cycle_poses_{};
     std::size_t next_cycle_pose_ = 0, cycle_pose_count_ = 0;
     sysu219_guide_controller::CycleRateFilter cycle_display_filter_;
     rclcpp::Publisher<Reference>::SharedPtr reference_pub_;

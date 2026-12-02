@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import runpy
 import sysconfig
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -121,13 +122,15 @@ def launch_setup(context, *args, **kwargs):
 
     policy = context.launch_configurations['policy']
     guide_policy_args = []
-    if policy in ('pure', 'smooth', 'local', 'hybrid', 'tracking', 'stand'):
+    if policy in ('pure', 'smooth', 'local', 'hybrid', 'tracking', 'stand', 'slow_walk', 'history_slow_walk'):
         model, overlay = {
             'stand': (None, 'gazebo_stand_only.yaml'),
             'pure': ('pure_gait_ppo.onnx', 'pure_gait_ppo.yaml'),
             'smooth': ('pure_smooth_gait_ppo.onnx', 'pure_smooth_gait_ppo.yaml'),
             'local': ('pure_local_gait_ppo.onnx', 'pure_local_gait_ppo.yaml'),
             'hybrid': ('pure_hybrid_gait_ppo.onnx', 'pure_hybrid_gait_ppo.yaml'),
+            'slow_walk': ('pure_slow_walk_ppo.onnx', 'pure_slow_walk_ppo.yaml'),
+            'history_slow_walk': ('pure_history_slow_walk_ppo.onnx', 'pure_history_slow_walk_ppo.yaml'),
             'tracking': ('mpc_foot_tracker.onnx', 'mpc_tracking.yaml'),
         }[policy]
         policy_share = Path(get_package_share_directory('sysu219_guide_controller'))
@@ -139,6 +142,9 @@ def launch_setup(context, *args, **kwargs):
                 raise RuntimeError(f'策略 {policy} 缺少模型清单：{model_path.with_suffix(".json")}')
             if policy == 'hybrid':
                 require_hybrid_policy(model_path)
+            if policy in ('slow_walk', 'history_slow_walk'):
+                bundle = runpy.run_path(str(Path(__file__).resolve().with_name('slow_walk_bundle.py')))
+                bundle['require_slow_walk_bundle'](model_path.parent, policy)
         control = root.find("./gazebo/plugin[@name='gazebo_ros2_control']")
         if control is None:
             raise RuntimeError('SYSU219 description is missing its Gazebo ROS control plugin')
@@ -146,7 +152,7 @@ def launch_setup(context, *args, **kwargs):
         if not overlay_path.is_file():
             raise RuntimeError(f'策略 {policy} 的参数文件缺失：{overlay_path}')
         ET.SubElement(control, 'parameters').text = str(overlay_path)
-        if policy in ('smooth', 'local', 'hybrid'):
+        if policy in ('smooth', 'local', 'hybrid', 'slow_walk', 'history_slow_walk'):
             guide_policy_args = ['--param-file', str(overlay_path)]
 
     # The encoder system and the optional physics recorder are separate classes in one library.
@@ -379,7 +385,8 @@ def generate_launch_description():
         [
             pkg_description,
             DeclareLaunchArgument(
-                'policy', default_value='pure', choices=['pure', 'smooth', 'local', 'hybrid', 'stand', 'flat', 'tracking'],
+                'policy', default_value='pure',
+                choices=['pure', 'smooth', 'local', 'hybrid', 'stand', 'flat', 'tracking', 'slow_walk', 'history_slow_walk'],
                 description='SYSU219 gait PPO, hybrid PPO with InEKF, standing check or MPC-backed PPO'),
             height,
             *cpu_monitor_actions(),

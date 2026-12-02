@@ -1,7 +1,9 @@
 #include "sysu219_guide_controller/control/FlatPpoTracker.h"
 
 #include "controller_common/CtrlInterfaces.h"
+#include "sysu219_guide_controller/control/HistoryVelocityEstimator.h"
 #include "sysu219_guide_controller/control/LocalGaitReference.h"
+#include "sysu219_guide_controller/control/SlowWalkReference.h"
 #include "sysu219_guide_controller/gait/WaveGenerator.h"
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <Eigen/Geometry>
@@ -58,6 +60,10 @@ constexpr char kHybridFixedstandPitchId[] = "sysu219.pure_hybrid_gait75.fixedsta
 constexpr char kHybridFixedstandPitchContract[] = "cd690d6f22412a2d663720b7517318be589660969053c731376e9937ee147644";
 constexpr char kHybridFixedstandCycleMotionId[] = "sysu219.pure_hybrid_gait79.fixedstand_cycle_motion.v1";
 constexpr char kHybridFixedstandCycleMotionContract[] = "547b5f81139309b4cfc94fa788ff49d42ffbc384c6ca3b01436da2bb5d60c71d";
+constexpr char kSlowWalkId[] = "sysu219.pure_hybrid_gait76.slow_walk.v1";
+constexpr char kSlowWalkContract[] = "5f64036ebfc5a800e7d9bb7c153eb5a9109cde0953e32b54aa76aa4398567ff6";
+constexpr char kHistorySlowWalkId[] = "sysu219.pure_hybrid_gait76.slow_walk_history_velocity.v1";
+constexpr char kHistorySlowWalkContract[] = "4dc53aa4fe27817b8d3442d481b0b8b1b6b795847fdeac95bb343277eb2189af";
 constexpr char kHybridFilteredOdometryId[] = "sysu219.pure_hybrid_gait75.filtered_odom.v1";
 constexpr char kHybridFilteredOdometryContract[] = "40935967948bccd657c3cbdee7e6d9980e0d7d62d90ebadcdf581ac8dafce298";
 constexpr char kHybridXYHoldId[] = "sysu219.pure_hybrid_gait75.xy_hold.v1";
@@ -73,6 +79,9 @@ constexpr std::size_t kLocalGaitWidth = kProprioceptionWidth + 26;
 constexpr std::size_t kHybridPositionWidth = kLocalGaitWidth + 3;
 constexpr std::size_t kHybridVelocityOnlyWidth = kLocalGaitWidth + 3;
 constexpr std::size_t kHybridFixedstandPitchWidth = kHybridVelocityOnlyWidth + 1;
+constexpr std::size_t kSlowWalkWidth = kHybridFixedstandPitchWidth + 1;
+static_assert(kLocalGaitWidth == 71 && kSlowWalkWidth == 76,
+              "Slow walk must preserve the deployed policy velocity and heading columns");
 constexpr std::size_t kHybridFixedstandCycleMotionWidth = kHybridFixedstandPitchWidth + 4;
 constexpr std::size_t kHybridVelocityWidth = kHybridPositionWidth + 3;
 constexpr std::size_t kHybridFilteredOdometryWidth = kLocalGaitWidth + 4;
@@ -409,9 +418,11 @@ struct FlatPpoTracker::Impl {
     std::array<double, 12> firstPole{}, smoothedPos{};
     SmoothGaitReference smoothReference;
     LocalGaitReference localReference;
+    sysu219_guide_controller::SlowWalkReference slowWalkReference;
     std::array<float, kHybridFixedstandCycleMotionWidth> obs{};
     std::array<float, 12> raw{};
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "sysu219_mpc_ppo"};
+    std::unique_ptr<sysu219_guide_controller::HistoryVelocityEstimator> historyEstimator;
     Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     std::unique_ptr<Ort::Session> session;
     Ort::Value input{nullptr}, output{nullptr};
@@ -420,6 +431,10 @@ struct FlatPpoTracker::Impl {
     bool hybrid_xy_hold = false, hybrid_velocity_only = false, hybrid_fixedstand_pitch = false;
     bool hybrid_fixedstand_cycle_motion = false;
     bool use_standing_cycle_feedback = false;
+    bool slow_walk = false, history_slow_walk = false;
+    bool walk_heading_latched = false, history_comparison_valid = false;
+    double walk_heading = 0., walk_requested_vx = 0.;
+    std::array<float, 2> history_velocity{};
     double elapsed = 0., sinceInference = 0., blend = 0.;
     double sinceHostTick = 0.;
     std::int64_t nextHybridPolicyNs = 0, previousHybridPolicyNs = 0;
@@ -475,15 +490,25 @@ struct FlatPpoTracker::Impl {
         const auto sha = metadata(meta, "sysu219.checkpoint_sha256");
         const auto fingerprint = metadata(meta, "sysu219.contract_sha256");
         const auto contract = metadata(meta, "sysu219.contract_id");
+        const auto modelName = path.filename().string();
+        const bool baseline_walk_file = modelName == "pure_slow_walk_ppo.onnx" ||
+            (modelName == "pure_hybrid_gait_key4.onnx" && contract == kSlowWalkId);
+        const bool history_walk_file = modelName == "pure_history_slow_walk_ppo.onnx";
+        slow_walk = mode == Mode::HybridGait && (baseline_walk_file || history_walk_file);
+        history_slow_walk = slow_walk && history_walk_file;
         hybrid_velocity = mode == Mode::HybridGait && contract == kHybridVelocityGaitId;
         hybrid_fixedstand_cycle_motion = mode == Mode::HybridGait && contract == kHybridFixedstandCycleMotionId;
-        hybrid_fixedstand_pitch = hybrid_fixedstand_cycle_motion ||
+        hybrid_fixedstand_pitch = slow_walk || hybrid_fixedstand_cycle_motion ||
             (mode == Mode::HybridGait && contract == kHybridFixedstandPitchId);
         hybrid_velocity_only = hybrid_fixedstand_pitch || (mode == Mode::HybridGait && contract == kHybridVelocityOnlyId);
         hybrid_xy_hold = mode == Mode::HybridGait && contract == kHybridXYHoldId;
         hybrid_filtered_odometry = hybrid_xy_hold || (mode == Mode::HybridGait && contract == kHybridFilteredOdometryId);
         const bool lateralObservationTrial = hybrid_xy_hold && fingerprint == kHybridXYHoldObservationTrialContract;
-        if (hybrid_filtered_odometry) {
+        if (slow_walk) {
+            policy.id = history_slow_walk ? kHistorySlowWalkId : kSlowWalkId;
+            policy.fingerprint = history_slow_walk ? kHistorySlowWalkContract : kSlowWalkContract;
+            policy.width = kSlowWalkWidth;
+        } else if (hybrid_filtered_odometry) {
             policy.id = hybrid_xy_hold ? kHybridXYHoldId : kHybridFilteredOdometryId;
             policy.fingerprint = hybrid_xy_hold ? kHybridXYHoldContract : kHybridFilteredOdometryContract;
             if (lateralObservationTrial) policy.fingerprint = kHybridXYHoldObservationTrialContract;
@@ -503,7 +528,7 @@ struct FlatPpoTracker::Impl {
         }
         const auto diagonal_fingerprint = (hybrid_filtered_odometry || hybrid_velocity_only) ? policy.fingerprint
             : hybrid_velocity ? kDiagonalHybridVelocityGaitContract : kDiagonalHybridGaitContract;
-        equal_hybrid_phases = mode == Mode::HybridGait && fingerprint == diagonal_fingerprint;
+        equal_hybrid_phases = mode == Mode::HybridGait && !slow_walk && fingerprint == diagonal_fingerprint;
         if (contract != policy.id ||
             (fingerprint != policy.fingerprint && !equal_hybrid_phases) ||
             sha.size() != 64 || sha.find_first_not_of("0123456789abcdef") != std::string::npos ||
@@ -511,7 +536,21 @@ struct FlatPpoTracker::Impl {
             throw std::runtime_error("Wrong SYSU219 deployment contract or checkpoint");
         for (std::size_t j = 0; j < nominalPose.size(); ++j)
             nominalPose[j] = hybrid_fixedstand_pitch ? kFixedstandPose[j] : kPose[j / 4];
-        const auto modelName = path.filename().string();
+        if (slow_walk) {
+            const auto estimatorPath = path.parent_path() / "slow_walk_history_velocity_estimator.onnx";
+            if (history_slow_walk || std::filesystem::exists(estimatorPath)) {
+                try {
+                    historyEstimator =
+                        std::make_unique<sysu219_guide_controller::HistoryVelocityEstimator>(env, estimatorPath);
+                } catch (const std::exception& error) {
+                    if (history_slow_walk) throw;
+                    RCLCPP_WARN(io.node->get_logger(), "Slow-walk shadow estimator disabled: %s", error.what());
+                }
+            }
+            if (history_slow_walk &&
+                metadata(meta, "sysu219.history_estimator_sha256") != historyEstimator->checkpointSha())
+                throw std::runtime_error("Slow-walk actor and history estimator checkpoints do not match");
+        }
         use_standing_cycle_feedback = hybrid_fixedstand_cycle_motion &&
             (modelName == "pure_hybrid_gait_key3.onnx" || modelName == "pure_hybrid_gait_key4.onnx");
         const bool key3ForwardHold = contract == kHybridVelocityOnlyId && sha == kKey3Checkpoint &&
@@ -554,6 +593,7 @@ struct FlatPpoTracker::Impl {
     }
 
     double lateralSpeedLimit() const {
+        if (slow_walk) return 0.;
         if (hybrid_fixedstand_pitch) return kFixedstandStandingSpeed;
         return hybrid_xy_hold ? kHybridLateralSpeedLimit : 0.;
     }
@@ -564,6 +604,7 @@ struct FlatPpoTracker::Impl {
                 const HybridMeasurement* hybrid = nullptr) {
         if (!std::isfinite(dt) || dt < 0. || dt > maxDt) throw std::runtime_error("Invalid control interval");
         inferred = false;
+        history_comparison_valid = false;
         if (dt == 0.) return;
         const bool local = mode == Mode::LocalGait || mode == Mode::HybridGait;
         if (!cmd.allFinite() || (!local && (!velocity || !velocity->allFinite())))
@@ -586,10 +627,10 @@ struct FlatPpoTracker::Impl {
             throw std::runtime_error("Invalid hybrid odometry or shared gait time");
         }
         if (hybrid && !started) {
-            const double period = equal_hybrid_phases ? WaveGenerator::kDiagonalTrotPeriod
-                                                      : WaveGenerator::kLegacyTrotPeriod;
-            const double stance_ratio = equal_hybrid_phases ? WaveGenerator::kDiagonalTrotStanceRatio
-                                                            : WaveGenerator::kLegacyTrotStanceRatio;
+            const double period = slow_walk ? WaveGenerator::kSlowWalkPeriod
+                : equal_hybrid_phases ? WaveGenerator::kDiagonalTrotPeriod : WaveGenerator::kLegacyTrotPeriod;
+            const double stance_ratio = slow_walk ? WaveGenerator::kSlowWalkStanceRatio
+                : equal_hybrid_phases ? WaveGenerator::kDiagonalTrotStanceRatio : WaveGenerator::kLegacyTrotStanceRatio;
             if (std::abs(hybrid->wave.getGaitPeriod() - period) > 1.e-12 ||
                 std::abs(hybrid->wave.get_t_stance() - period * stance_ratio) > 1.e-12)
                 throw std::runtime_error("Hybrid PPO clock disagrees with the deployed policy contract");
@@ -636,7 +677,9 @@ struct FlatPpoTracker::Impl {
         const double lateralLimit = lateralSpeedLimit();
         const bool lateralCommand = hybrid && lateralLimit > 0.0 && cmd.y() != 0.0;
         Eigen::Vector3d bounded = FlatPpoTracker::boundCommand(cmd);
-        if (lateralCommand) {
+        if (slow_walk) {
+            bounded << std::clamp(cmd.x(), 0., 0.25), 0., 0.;
+        } else if (lateralCommand) {
             bounded << 0.0, std::clamp(cmd.y(), -lateralLimit, lateralLimit), 0.0;
         } else if (policy.filtered_targets) {
             bounded << std::clamp(cmd.x(), -0.3, 0.3), 0.0, std::clamp(cmd.z(), -0.3, 0.3);
@@ -750,13 +793,50 @@ struct FlatPpoTracker::Impl {
                     std::copy(hybridFilteredVelocity.begin(), hybridFilteredVelocity.end(), obs.begin() + kLocalGaitWidth);
                     if (hybrid_fixedstand_pitch) {
                         const bool standing = isFixedstandStandingCommand(bounded);
-                        const double desiredPitch = standing && !hybrid_fixedstand_cycle_motion
+                        const double desiredPitch = standing && !slow_walk && !hybrid_fixedstand_cycle_motion
                             ? kFixedstandStandingPitch : 0.;
                         const double maxStep = started ? kFixedstandPitchSlew * interval : 0.;
                         fixedstandPitchTarget += std::clamp(desiredPitch - fixedstandPitchTarget, -maxStep, maxStep);
                         obs[kHybridVelocityOnlyWidth] = static_cast<float>(fixedstandPitchTarget);
                     }
-                    if (use_standing_cycle_feedback) {
+                    if (slow_walk) {
+                        if (started && !walk_heading_latched) {
+                            walk_heading = hybrid->yaw;
+                            walk_heading_latched = true;
+                        }
+                        obs[kHybridFixedstandPitchWidth] = walk_heading_latched
+                            ? static_cast<float>(std::remainder(walk_heading - hybrid->yaw, kTwoPi)) : 0.f;
+                        if (historyEstimator) {
+                            sysu219_guide_controller::HistoryVelocityEstimator::Frame frame{};
+                            for (std::size_t j = 0; j < joints.size(); ++j) {
+                                frame[j] = static_cast<float>(q[j]);
+                                frame[12 + j] = static_cast<float>(dq[j]);
+                                frame[30 + j] = static_cast<float>(
+                                    started ? joints[j].pos->get_value() : q[j]);
+                            }
+                            for (std::size_t axis = 0; axis < 3; ++axis) {
+                                frame[24 + axis] = obs[3 + axis];  // Projected gravity, body axes.
+                                frame[27 + axis] = obs[axis];      // IMU angular velocity, body axes.
+                                frame[42 + axis] = static_cast<float>(bounded[axis]);
+                            }
+                            for (std::size_t leg = 0; leg < current.phase.size(); ++leg)
+                                frame[45 + leg] = static_cast<float>(current.phase[leg]);
+                            try {
+                                history_velocity = historyEstimator->update(frame);
+                                walk_requested_vx = bounded.x();
+                                history_comparison_valid = true;
+                            } catch (const std::exception& error) {
+                                if (history_slow_walk) throw;
+                                historyEstimator->reset();
+                                RCLCPP_WARN_THROTTLE(io.node->get_logger(), *io.node->get_clock(), 1000,
+                                    "Slow-walk shadow estimator failed: %s", error.what());
+                            }
+                            if (history_slow_walk) {
+                                obs[kLocalGaitWidth] = history_velocity[0];
+                                obs[kLocalGaitWidth + 1] = history_velocity[1];
+                            }
+                        }
+                    } else if (use_standing_cycle_feedback) {
                         const auto period_ns = std::llround(hybrid->wave.getGaitPeriod() / kSecondsPerNanosecond);
                         const auto motion = standingCycleMotion.update(
                             hybrid->position.head<2>(), hybrid->yaw, bounded, hybrid->elapsed_ns, period_ns);
@@ -769,8 +849,10 @@ struct FlatPpoTracker::Impl {
                     std::copy(measured.begin(), measured.end(), obs.begin() + kHybridPositionWidth);
                 }
             }
-            const auto reference = localReference.stepSynchronized(bounded, current.cycle, next.contact, next.phase,
-                interval, hybrid->wave.get_t_stance(), hybrid->wave.get_t_swing());
+            const auto reference = slow_walk
+                ? slowWalkReference.step(bounded, hybrid->wave, hybrid->elapsed_ns, interval)
+                : localReference.stepSynchronized(bounded, current.cycle, next.contact, next.phase,
+                    interval, hybrid->wave.get_t_stance(), hybrid->wave.get_t_swing());
             std::copy(reference.begin(), reference.end(), obs.begin() + kProprioceptionWidth);
             previousHybridPolicyNs = hybrid->elapsed_ns;
             nextHybridPolicyNs = (hybrid->elapsed_ns / kPolicyPeriodNs + 1) * kPolicyPeriodNs;
@@ -860,11 +942,22 @@ bool FlatPpoTracker::ready() const { return impl_ && !impl_->fault; }
 bool FlatPpoTracker::didInfer() const { return ready() && impl_->inferred; }
 bool FlatPpoTracker::readFilteredHorizontalVelocity(Eigen::Vector2d& headingVelocity) const {
     if (!didInfer() || !impl_->hybrid_velocity_only) return false;
-    const auto& velocity = impl_->hybridFilteredVelocity;
-    headingVelocity << velocity[0], velocity[1];
+    headingVelocity << impl_->obs[kLocalGaitWidth], impl_->obs[kLocalGaitWidth + 1];
+    return true;
+}
+bool FlatPpoTracker::readHistoryVelocityComparison(Eigen::Vector2d& inekf, Eigen::Vector2d& estimate,
+                                                   double& requestedVx) const {
+    if (!didInfer() || !impl_->history_comparison_valid) return false;
+    inekf << impl_->hybridFilteredVelocity[0], impl_->hybridFilteredVelocity[1];
+    estimate << impl_->history_velocity[0], impl_->history_velocity[1];
+    requestedVx = impl_->walk_requested_vx;
     return true;
 }
 bool FlatPpoTracker::usesEqualHybridPhases() const { return impl_ && impl_->equal_hybrid_phases; }
+bool FlatPpoTracker::usesSlowWalk() const { return impl_ && impl_->slow_walk; }
+const std::array<int, 4>& FlatPpoTracker::slowWalkPreviewContacts() const {
+    return impl_->slowWalkReference.previewContacts();
+}
 double FlatPpoTracker::hybridLateralSpeedLimit() const { return ready() ? impl_->lateralSpeedLimit() : 0.; }
 
 void FlatPpoTracker::reset() {
@@ -877,6 +970,10 @@ void FlatPpoTracker::reset() {
     impl_->nextHybridHostNs = impl_->previousHybridHostNs = 0;
     impl_->smoothReference.reset();
     impl_->localReference.reset();
+    impl_->slowWalkReference.reset();
+    impl_->walk_heading_latched = false;
+    impl_->history_comparison_valid = false;
+    if (impl_->historyEstimator) impl_->historyEstimator->reset();
     impl_->hybridOdometryFirstPole.fill(0.f);
     impl_->hybridOdometrySecondPole.fill(0.f);
     impl_->hybridFilteredVelocity.fill(0.f);

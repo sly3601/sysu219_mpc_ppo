@@ -78,9 +78,46 @@ ros2 launch sysu219_guide_controller robot_hardware.launch.py policy:=hybrid rvi
 ros2 launch sysu219_guide_controller gazebo.launch.py policy:=hybrid
 ```
 
+## 四拍慢走与历史速度估计
+
+当前 `policy:=hybrid` 的 `4` 号使用 Windows 第 400 轮四拍慢走 InEKF 对照策略。站稳后按 `4` 进入慢走，`W` 给前向指令，松开后同一策略负责停步，按 `2` 回固定站姿。前向指令范围为 0–0.25 m/s。这个槽位进入时采用 1.50 秒参考周期，支撑 1.175 秒，摆动 0.325 秒。退出时恢复 Hybrid 的原步态时钟。
+
+- `policy:=slow_walk` 加载独立的里程计基线文件。估计器权重可选，安装后并行输出估计值供对照。
+- `policy:=history_slow_walk` 加载配对的 76 维策略和 MLP。第 72、73 维直接使用 MLP 估计的航向系 `vx/vy`，第 74 维仍接 InEKF 的世界系 `vz`，第 75、76 维是目标俯仰和航向误差。InEKF 继续提供航向和控制保护。
+
+Windows 交付慢走基线检查点及其 `params/`、监督估计器检查点和使用该估计器训练的新 PPO 检查点及其 `params/`。收到对应文件后，在现有的 `isaaclab` 环境从部署仓库根目录导出。下面的变量分别指向收到的三个检查点。
+
+```bash
+python ros2_ws/src/quadruped_ros2_control-humble/controllers/sysu219_guide_controller/scripts/export_slow_walk_bundle.py \
+  --actor "$BASELINE_CHECKPOINT"
+
+python ros2_ws/src/quadruped_ros2_control-humble/controllers/sysu219_guide_controller/scripts/export_slow_walk_bundle.py \
+  --actor "$HISTORY_PPO_CHECKPOINT" --estimator "$ESTIMATOR_CHECKPOINT"
+```
+
+若只交付了基线和估计器，可在导出基线时附上 `--estimator "$ESTIMATOR_CHECKPOINT"`，先做旁路记录。导出器校验模型接口、ONNX 数值一致性以及历史策略与估计器的 SHA-256 配对。部署时按本 README 的构建及环境加载命令更新工作区。
+
+更新 Hybrid 的四拍慢走对照槽时，使用基线导出命令并加上 `--slot 4`。
+
+```bash
+ros2 launch sysu219_guide_controller gazebo.launch.py policy:=slow_walk
+ros2 launch sysu219_guide_controller gazebo.launch.py policy:=history_slow_walk
+```
+
+```bash
+ros2 launch sysu219_guide_controller robot_hardware.launch.py policy:=slow_walk rviz:=true
+ros2 launch sysu219_guide_controller robot_hardware.launch.py policy:=history_slow_walk rviz:=true
+```
+
+对照话题 `/sysu219/history_velocity_comparison` 在同一条消息内给出控制时间戳、前向指令、InEKF XY、MLP XY 和实际送入 PPO 的 XY。速度单位为 m/s，前、左为正。可以同时记录关节目标和反馈。
+
+```bash
+ros2 bag record -o slow_walk_velocity_compare /sysu219/history_velocity_comparison /joint_cmd_states /joint_states
+```
+
 ## RViz 水平速度与整周期航向
 
-真机和 Gazebo 的 RViz 在机身上方显示世界系 XY 速度。青色是 InEKF 速度，每 1 cm/s 对应 3 cm 箭长，最长 0.90 m。橙色是 3、4、5、6、7 号策略实际使用的 10 Hz 低通速度，每 1 cm/s 对应 6 cm 箭长，最长 1.20 m。
+真机和 Gazebo 的 RViz 在机身上方显示世界系 XY 速度。青色是 InEKF 速度，每 1 cm/s 对应 3 cm 箭长，最长 0.90 m。橙色是策略实际使用的平面速度，每 1 cm/s 对应 6 cm 箭长，最长 1.20 m。慢走历史估计模式的橙色箭头来自 MLP。
 
 绿色箭头和 `Cycle` 读数显示整周期平移趋势。踏步中，先对 7 个 InEKF 位姿采样做中值，用窗口中间采样的时刻对齐相位。再把相隔一个完整周期的两次平面位置相减并除以周期。对角步态的周期为 0.650 s，上一周期的目标时刻落在两个控制采样点之间时做线性插值。绿色箭头每 1 cm/s 对应 10 cm 箭长，最长 1.20 m。
 
@@ -96,20 +133,22 @@ ros2 launch sysu219_guide_controller gazebo.launch.py policy:=hybrid
 ros2 run keyboard_input keyboard_input
 ```
 
-每次等姿态切换完成，再按下一次 `2`。从 PASSIVE 开始依次进入全趴、半趴和 FIXEDSTAND。用 `policy:=hybrid` 启动时，在 FIXEDSTAND 站稳后按下表的策略键。踏步中按 `2` 回到固定站姿，等站稳再选下一策略。`W/S` 前后，`A/D` 转向，松开运动键回零速踏步。`3`、`4`、`6`、`7` 号可用 `Z` 左移、`C` 右移，最大横移指令为 0.035 m/s。横移指令下目标前进速度和航向角速度均为零。`1` 进被动阻尼，站稳后按 `8` 先半趴再全趴。
+每次等姿态切换完成，再按下一次 `2`。从 PASSIVE 开始依次进入全趴、半趴和 FIXEDSTAND。用 `policy:=hybrid` 启动时，在 FIXEDSTAND 站稳后按下表的策略键。踏步中按 `2` 回到固定站姿，等站稳再选下一策略。`W/S` 前后，`A/D` 转向，松开运动键回零速踏步。`4` 号只使用 `W` 前向指令和松键停车。`3`、`6`、`7` 号可用 `Z` 左移、`C` 右移，最大横移指令为 0.035 m/s。横移指令下目标前进速度和航向角速度均为零。`1` 进被动阻尼，站稳后按 `8` 先半趴再全趴。
 
 ## v4 对照策略
 
 | 键 | 版本 | 训练检查点 |
 | --- | --- | --- |
 | `3` | Windows FIXEDSTAND 单步态周期反馈，79 维，10 Hz 低通 | `2026-11-29_17-04-29/model_625.pt` |
-| `4` | Windows FIXEDSTAND 单步态周期反馈，79 维，10 Hz 低通 | `2026-11-29_17-04-29/model_1050.pt` |
+| `4` | Windows 四拍慢走 InEKF 对照，76 维，三轴速度 10 Hz 低通 | `2026-12-02_22-27-19/model_400.pt` |
 | `5` | Windows 三轴机身加速度奖励版，74 维速度观测 | `2026-11-28_22-32-46/model_1050.pt` |
 | `6` | Windows FIXEDSTAND 关节零点，75 维，含目标俯仰 | `2026-11-29_02-33-59/model_875.pt` |
 | `7` | Windows FIXEDSTAND 整周期运动反馈，79 维 | `2026-11-29_14-20-32/model_550.pt` |
 | `9` | 真机历史步态基准，加外部前后位置 PD | `2026-11-23_23-22-04/model_750.pt` |
 
-`3`、`4` 使用同一套 79 维观测。第 72–74 维为 10 Hz 低通后的 InEKF 三轴线速度，第 75 维为目标俯仰 0°，第 76 维为航向误差。连续近零速满一个步态周期后，第 77–79 维使用最近 0.650 s 的同相位位姿差和指令积分计算 XY 速度偏差与 yaw 角速度偏差，再以 50 Hz 推理频率更新一阶 10 Hz 低通。
+`3` 使用 79 维观测。第 72–74 维为 10 Hz 低通后的 InEKF 三轴线速度，第 75 维为目标俯仰 0°，第 76 维为航向误差。连续近零速满一个步态周期后，第 77–79 维使用最近 0.650 s 的同相位位姿差和指令积分计算 XY 速度偏差与 yaw 角速度偏差，再以 50 Hz 推理频率更新一阶 10 Hz 低通。
+
+`4` 的第 72–74 维为一阶 10 Hz 低通后的 InEKF 三轴线速度，XY 使用当前机身航向系，Z 使用世界竖直方向。滤波在 50 Hz 策略推理点更新，首个采样值直接初始化。第 75、76 维为目标俯仰 0° 和相对起步航向误差。
 
 `5` 以当前航向对齐 InEKF 的 XY 速度，Z 保持世界竖直方向。策略以 50 Hz 更新一阶 10 Hz 低通，入场首帧直接初始化。观测最后三维为速度。运动键为 `W/S`、`A/D`。三轴机身加速度代价仅用于训练。
 

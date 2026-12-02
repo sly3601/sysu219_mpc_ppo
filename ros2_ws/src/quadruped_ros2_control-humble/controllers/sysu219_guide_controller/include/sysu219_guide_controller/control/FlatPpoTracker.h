@@ -3,6 +3,7 @@
 #include "sysu219_guide_controller/control/SmoothGaitReference.h"
 
 #include <Eigen/Core>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -22,7 +23,11 @@ public:
     bool ready() const;
     bool didInfer() const;  // Last successful step computed a fresh actor output.
     bool readFilteredHorizontalVelocity(Eigen::Vector2d& headingVelocity) const;
+    bool readHistoryVelocityComparison(Eigen::Vector2d& inekf, Eigen::Vector2d& estimate,
+                                       double& requestedVx) const;
     bool usesEqualHybridPhases() const;
+    bool usesSlowWalk() const;
+    const std::array<int, 4>& slowWalkPreviewContacts() const;
     double hybridLateralSpeedLimit() const;
     void reset();
     // A false return leaves all motor interfaces untouched. The enclosing FSM
