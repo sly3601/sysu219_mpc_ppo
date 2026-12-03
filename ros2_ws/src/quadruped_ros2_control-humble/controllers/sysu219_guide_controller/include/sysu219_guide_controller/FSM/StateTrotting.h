@@ -85,9 +85,10 @@ private:
     FlatPpoTracker tracker_;
     static constexpr std::array<int, 6> hybrid_policy_keys_{3, 4, 5, 6, 7, 9};
     std::array<std::unique_ptr<FlatPpoTracker>, hybrid_policy_keys_.size()> hybrid_trackers_;
-    // Swapped with the primary wave only while running the slow-walk slot.
+    // Swapped with the primary wave only while running the corresponding walking slot.
     std::shared_ptr<WaveGenerator> slow_walk_slot_wave_;
-    bool slow_walk_slot_active_ = false;
+    std::shared_ptr<WaveGenerator> low_friction_slot_wave_;
+    std::shared_ptr<WaveGenerator>* swapped_slot_wave_ = nullptr;
     FlatPpoTracker* active_tracker_;
     int selected_key_ = 0;
     std::unique_ptr<quadruped_controller::FootMarkerPublisher> markers_;

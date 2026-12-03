@@ -27,6 +27,8 @@ public:
     static constexpr double kDiagonalTrotStanceRatio = 0.5;
     static constexpr double kSlowWalkPeriod = 1.500;
     static constexpr double kSlowWalkStanceRatio = 1.175 / kSlowWalkPeriod;
+    static constexpr double kLowFrictionWalkPeriod = 1.000;
+    static constexpr double kLowFrictionWalkStanceRatio = 0.780;
 
     struct TrotSample {
         double cycle;
@@ -36,6 +38,7 @@ public:
 
     WaveGenerator(double period, double st_ratio, const Vec4 &bias);
     static std::shared_ptr<WaveGenerator> makeSlowWalk();
+    static std::shared_ptr<WaveGenerator> makeLowFrictionWalk();
 
     ~WaveGenerator() = default;
 

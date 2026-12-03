@@ -1,5 +1,7 @@
 #pragma once
 
+#include "sysu219_guide_controller/control/SlowWalkObservationHistory.h"
+
 #include <onnxruntime_cxx_api.h>
 
 #include <algorithm>
@@ -16,10 +18,10 @@ namespace sysu219_guide_controller {
 
 class HistoryVelocityEstimator {
 public:
-    static constexpr std::size_t kFrameWidth = 49;
-    static constexpr std::size_t kFrameCount = 30;
+    static constexpr std::size_t kFrameWidth = SlowWalkObservationHistory::kFrameWidth;
+    static constexpr std::size_t kFrameCount = SlowWalkObservationHistory::kFrameCount;
     static constexpr const char* kContractId = "sysu219.history_velocity49x30.slow_walk.v1";
-    using Frame = std::array<float, kFrameWidth>;
+    using Frame = SlowWalkObservationHistory::Frame;
     using Velocity = std::array<float, 2>;
 
     HistoryVelocityEstimator(Ort::Env& env, const std::filesystem::path& path)
@@ -48,8 +50,9 @@ public:
         if (checkpoint_sha_.size() != 64 || checkpoint_sha_.find_first_not_of("0123456789abcdef") != std::string::npos)
             throw std::runtime_error("Missing or invalid history velocity estimator checkpoint SHA-256");
 
+        auto& buffer = history_.buffer();
         input_ = Ort::Value::CreateTensor<float>(
-            memory_, history_.data(), history_.size(), kInputShape.data(), kInputShape.size());
+            memory_, buffer.data(), buffer.size(), kInputShape.data(), kInputShape.size());
         output_ = Ort::Value::CreateTensor<float>(
             memory_, velocity_.data(), velocity_.size(), kOutputShape.data(), kOutputShape.size());
         infer();  // Initialize the execution path outside the control loop.
@@ -62,21 +65,12 @@ public:
 
     const std::string& checkpointSha() const noexcept { return checkpoint_sha_; }
 
-    void reset() noexcept { seeded_ = false; }
+    void reset() noexcept { history_.reset(); }
 
     // At 50 Hz, append q, dq, projected gravity, gyro, previous sent q target,
     // velocity command, and FR/FL/RR/RL phase. The ONNX batch is oldest to newest.
     Velocity update(const Frame& frame) {
-        if (!allFinite(frame))
-            throw std::runtime_error("Nonfinite history velocity estimator input");
-        if (!seeded_) {
-            for (std::size_t row = 0; row < kFrameCount; ++row)
-                std::copy(frame.begin(), frame.end(), history_.begin() + row * kFrameWidth);
-            seeded_ = true;
-        } else {
-            std::copy(history_.begin() + kFrameWidth, history_.end(), history_.begin());
-            std::copy(frame.begin(), frame.end(), history_.end() - kFrameWidth);
-        }
+        history_.append(frame);
         infer();
         return velocity_;
     }
@@ -86,7 +80,7 @@ private:
         "a6a2bec07fcff664649457e98460066b193ae4101d3908be19aa2f184171d7c3";
     static constexpr const char* kInputName = "history";
     static constexpr const char* kOutputName = "velocity";
-    static constexpr std::array<std::int64_t, 3> kInputShape{1, kFrameCount, kFrameWidth};
+    static constexpr auto kInputShape = SlowWalkObservationHistory::kInputShape;
     static constexpr std::array<std::int64_t, 2> kOutputShape{1, 2};
 
     static Ort::SessionOptions sessionOptions() {
@@ -121,11 +115,10 @@ private:
 
     Ort::Session session_;
     Ort::MemoryInfo memory_ = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    std::array<float, kFrameCount * kFrameWidth> history_{};
+    SlowWalkObservationHistory history_;
     Velocity velocity_{};
     Ort::Value input_{nullptr}, output_{nullptr};
     std::string checkpoint_sha_;
-    bool seeded_ = false;
 };
 
 }  // namespace sysu219_guide_controller

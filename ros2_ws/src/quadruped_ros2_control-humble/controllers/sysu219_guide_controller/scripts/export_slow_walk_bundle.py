@@ -8,11 +8,14 @@ import io
 import json
 import math
 from pathlib import Path
+import sys
 
 
 ODOMETRY_POLICY_ID = "sysu219.pure_hybrid_gait76.slow_walk.v1"
 HISTORY_POLICY_ID = "sysu219.pure_hybrid_gait76.slow_walk_history_velocity.v1"
 ESTIMATOR_ID = "sysu219.history_velocity49x30.slow_walk.v1"
+OMNI_WALK_POLICY_ID = "sysu219.omni_walk.wtw_history49x30.v1"
+LOW_FRICTION_WTW_POLICY_ID = "sysu219.omni_walk.wtw_history49x30.low_friction.v1"
 MODEL_NAMES = {
     ODOMETRY_POLICY_ID: "pure_slow_walk_ppo",
     HISTORY_POLICY_ID: "pure_history_slow_walk_ppo",
@@ -100,6 +103,60 @@ def estimator_contract():
         "output_units": "m/s",
         "target_velocity_alpha": VELOCITY_ALPHA,
     }
+
+
+def omni_walk_contract(contract_id=OMNI_WALK_POLICY_ID):
+    if contract_id not in (OMNI_WALK_POLICY_ID, LOW_FRICTION_WTW_POLICY_ID):
+        raise ValueError("Hybrid key 3 requires a supported WTW actor with an embedded history estimator.")
+    contract = {
+        "id": contract_id,
+        "input": {"name": "history", "shape": [1, HISTORY_FRAMES, HISTORY_WIDTH], "dtype": "float32"},
+        "output": {"name": "actions", "shape": [1, len(JOINTS)], "dtype": "float32"},
+        "policy_period_s": POLICY_PERIOD_S,
+        "controller_period_s": 0.004,
+        "history_order": "oldest to newest",
+        "history_reset": "fill all frames with first sample",
+        "actor_joint_order": JOINTS,
+        "frame_fields": [
+            ["joint_position_rad", 12], ["joint_velocity_rad_s", 12], ["projected_gravity_body", 3],
+            ["body_angular_velocity_rad_s", 3], ["previous_sent_joint_position_rad", 12],
+            ["policy_command_vx_vy_yaw_rate", 3], ["stance_or_swing_progress", 4],
+        ],
+        "first_previous_target": "first observed joint position",
+        "estimated_features": ["body_vx_m_s", "body_vy_m_s", "body_vz_m_s", "effective_dynamic_foot_friction"],
+        "command_abs_limits": [0.30, 0.25, 0.30],
+        "period_s": 1.5,
+        "stance_s": 1.175,
+        "swing_s": 0.325,
+        "phase_leg_order": ["FR", "FL", "RR", "RL"],
+        "phase_bias_s": [0.75, 0.0, 0.375, 1.125],
+        "entry_cycle": 0.5,
+        "phase_advances_at_zero_command": True,
+        "training_pitch_target_rad": math.radians(-3.4),
+        "q0_rad": Q0,
+        "action_scale_rad": 0.25,
+        "kp": [260.0] * 12,
+        "kd": [3.8] * 12,
+        "joint_bounds_by_type_rad": list(BOUNDS.values()),
+        "entry_duration_s": 0.5,
+        "target_smoothing_each_tau_s": 0.01,
+    }
+    if contract_id == LOW_FRICTION_WTW_POLICY_ID:
+        contract.update(
+            period_s=1.0,
+            stance_s=0.78,
+            swing_s=0.22,
+            phase_bias_s=[0.5, 0.0, 0.25, 0.75],
+            phase_activity={
+                "reference_initial": [0.0, 0.0, 0.0],
+                "reference_slew_per_tick": 0.009,
+                "full_activity_speed_m_s": 0.10,
+                "yaw_weight_m": 0.35,
+                "curve": "smoothstep",
+            },
+        )
+        contract["frame_fields"][-1][0] = "activity_scaled_stance_or_swing_progress"
+    return contract
 
 
 def load_module(path, name):
@@ -212,6 +269,126 @@ def export_actor(path, exporter, torch, onnx, yaml, estimator_manifest):
                         additional_metadata=extra)
 
 
+def validate_omni_walk_params(path, contract, yaml):
+    params = path.parent / "params"
+    playback = json.loads((params / "playback_inputs.json").read_text(encoding="utf-8"))
+    if (playback["policy_contract"] != contract["id"]
+            or (params / "policy_contract.txt").read_text(encoding="utf-8").strip() != contract["id"]):
+        raise ValueError("The archived playback parameters and checkpoint do not declare the same WTW policy.")
+    env = playback["environment"]
+    command = env["commands"]["base_velocity"]
+    policy = env["observations"]["policy"]
+    low_friction = contract["id"] == LOW_FRICTION_WTW_POLICY_ID
+    if (not all(command[key] for key in ("walking", "omni_walking", "single_leg_walk"))
+            or command.get("low_friction_walking", False) != low_friction
+            or command["omni_velocity_limits"] != contract["command_abs_limits"]
+            or command["gait_stance_time_s"] != contract["stance_s"]
+            or (low_friction and command["gait_swing_time_s"] != contract["swing_s"])
+            or command["standing_pitch_range_rad"] != [contract["training_pitch_target_rad"]] * 2
+            or command["odometry_hold_feedback"]
+            or any(policy[key] is not None for key in ("base_lin_vel", "odometry_linear_velocity", "odometry_position_delta"))):
+        raise ValueError("The WTW archive does not match the omnidirectional odometry-free input contract.")
+    action = env["actions"]["joint_pos"]
+    robot = env["scene"]["robot"]
+    motor = robot["actuators"]["base_legs"]
+    q0 = robot["init_state"]["joint_pos"]
+    if (not math.isclose(env["decimation"] * env["sim"]["dt"], contract["policy_period_s"], abs_tol=1e-9)
+            or action["controller_period_s"] != contract["controller_period_s"]
+            or action["entry_duration"] != contract["entry_duration_s"]
+            or action["scale"] != contract["action_scale_rad"]
+            or not action["smooth_targets"] or not action["use_default_offset"]
+            or not action["class_type"].endswith("pure_actuator:PureGaitJointPositionAction")
+            or not motor["class_type"].endswith("pure_actuator:PureGaitMotor")
+            or action["clip"] != BOUNDS or [q0[joint] for joint in JOINTS] != contract["q0_rad"]
+            or action["entry_stiffness"] != contract["kp"][0]
+            or action["entry_damping"] != contract["kd"][0]
+            or any((motor["stiffness"][pattern], motor["damping"][pattern]) != (260.0, 3.8) for pattern in BOUNDS)):
+        raise ValueError("WTW policy control timing, target processing, or gains differ from the ROS 2 contract.")
+    agent = yaml.safe_load((params / "agent.yaml").read_text(encoding="utf-8"))
+    if (agent["algorithm"]["class_name"] != "wtw_history_ppo:WalkTheseWaysPPO"
+            or agent["actor"]["obs_normalization"] or agent["clip_actions"] is not None):
+        raise ValueError("Unexpected WTW trainer, observation normalization, or action clipping.")
+    return agent["actor"]["distribution_cfg"]
+
+
+def wtw_fixture_motion(contract, ticks, command, np):
+    """Generate command and phase histories for a numerical export check."""
+    commands = np.tile(command, (ticks, 1))
+    period_ms = round(1000 * contract["period_s"])
+    stance_ms = round(1000 * contract["stance_s"])
+    step_ms = round(1000 * contract["policy_period_s"])
+    offsets = np.rint(1000 * np.array(contract["phase_bias_s"], dtype=np.float64)).astype(np.int64)
+    phase_ms = (period_ms // 2 + step_ms * np.arange(ticks)[:, None] - offsets) % period_ms
+    phase = np.where(phase_ms < stance_ms, phase_ms / stance_ms, (phase_ms - stance_ms) / (period_ms - stance_ms))
+    if "phase_activity" in contract:
+        cfg = contract["phase_activity"]
+        commands[-8:] = 0.0
+        reference = np.array(cfg["reference_initial"])
+        activity = np.zeros(ticks)
+        slew = cfg["reference_slew_per_tick"]
+        for i in range(1, ticks):
+            reference += np.clip(commands[i] - reference, -slew, slew)
+            speed = math.hypot(math.hypot(*reference[:2]), cfg["yaw_weight_m"] * reference[2])
+            ratio = min(1.0, speed / cfg["full_activity_speed_m_s"])
+            activity[i] = ratio**2 * (3.0 - 2.0 * ratio)
+        phase *= activity[:, None]
+    return commands, phase
+
+
+def export_omni_walk_actor(path, training_root, torch, onnx, yaml):
+    import numpy as np
+    from onnx.reference import ReferenceEvaluator
+    from tensordict import TensorDict
+
+    checkpoint, checkpoint_sha = read_checkpoint(path, torch)
+    infos = checkpoint.get("infos") or {}
+    if infos.get("sysu219_history_estimator_online") is not True:
+        raise ValueError("Hybrid key 3 requires an omni-walk WTW actor with an embedded history estimator.")
+    contract = omni_walk_contract(infos.get("sysu219_policy_contract"))
+    distribution_cfg = validate_omni_walk_params(path, contract, yaml)
+    sys.path[:0] = [str(training_root / "shared"), str(training_root / "ubuntu/training/rsl_rl")]
+    wtw = load_module(training_root / "shared/wtw_history_ppo.py", "_sysu219_wtw_export")
+    input_shape = tuple(contract["input"]["shape"])
+    output_shape = tuple(contract["output"]["shape"])
+    state = checkpoint["actor_state_dict"]
+    if any(not isinstance(value, torch.Tensor) or value.dtype != torch.float32
+           or not torch.isfinite(value).all() for value in state.values()):
+        raise ValueError("The WTW actor checkpoint must contain finite float32 weights.")
+    with torch.inference_mode():
+        dummy = torch.zeros(input_shape, dtype=torch.float32)
+        observations = TensorDict({"policy": dummy.flatten(1)}, batch_size=[input_shape[0]])
+        actor = wtw.WalkTheseWaysActor(observations, {"actor": ["policy"]}, output_shape[1], distribution_cfg)
+        actor.load_state_dict(state, strict=True)
+        actor.eval()
+        combined = actor.as_onnx().eval()
+        graph_bytes = io.BytesIO()
+        torch.onnx.export(combined, combined.get_dummy_inputs(), graph_bytes, input_names=combined.input_names,
+                          output_names=combined.output_names, opset_version=13, dynamo=False)
+        model = onnx.load_model_from_string(graph_bytes.getvalue())
+        if model.ir_version > 8:
+            raise ValueError("WTW graph is too new for the deployed ONNX Runtime.")
+        oracle = ReferenceEvaluator(model)
+        rng = np.random.default_rng(219)
+        max_error = 0.0
+        commands = ((0, 0, 0), (0.3, 0, 0), (-0.3, 0, 0), (0, 0.25, 0), (0, -0.25, 0), (0.2, -0.2, 0.3))
+        if "phase_activity" in contract:
+            commands += ((0, 0, 0.30), (0, 0, -0.30))
+        for command in commands:
+            history = rng.normal(0.0, 0.1, input_shape).astype(np.float32)
+            history[:, :, :12] += contract["q0_rad"]
+            history[:, :, 26] = -1.0
+            history[:, :, 30:42] = history[:, :, :12]
+            history[:, :, 42:45], history[:, :, 45:49] = wtw_fixture_motion(contract, input_shape[1], command, np)
+            observations["policy"] = torch.from_numpy(history).flatten(1)
+            expected = actor(observations).numpy()
+            actual = oracle.run(combined.output_names, {combined.input_names[0]: history})[0]
+            if actual.shape != output_shape or actual.dtype != np.float32 or not np.isfinite(actual).all():
+                raise ValueError("WTW actor must return a finite float32 tensor of shape [1, 12].")
+            np.testing.assert_allclose(actual, expected, rtol=3e-5, atol=3e-5)
+            max_error = max(max_error, float(np.abs(actual - expected).max()))
+    return bundle_files(model, path, checkpoint_sha, contract, max_error, onnx)
+
+
 def export_estimator(path, training_root, torch, onnx):
     import numpy as np
     from onnx.reference import ReferenceEvaluator
@@ -265,9 +442,10 @@ def publish_models(output, models, exporter):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--actor", type=Path, help="Archived baseline or history PPO checkpoint, with its params/.")
+    parser.add_argument("--actor", type=Path, help="Archived baseline, history, or WTW PPO checkpoint with its params/.")
     parser.add_argument("--estimator", type=Path, help="Archived supervised estimation checkpoint.")
-    parser.add_argument("--slot", type=int, choices=(4,), help="Export a slow-walk InEKF baseline to Hybrid key 4.")
+    parser.add_argument("--slot", type=int, choices=(3, 4),
+                        help="Export an omni-walk WTW actor to key 3 or a slow-walk InEKF baseline to key 4.")
     parser.add_argument("--training-root", type=Path, default=Path.home() / "sysu219_mpc_ppo_training",
                         help="Local copy of the SYSU219 training repository.")
     parser.add_argument("--output-dir", type=Path, default=Path(__file__).resolve().parents[1] / "model",
@@ -277,12 +455,20 @@ def main():
         parser.error("at least one of --actor or --estimator is required")
     if args.slot is not None and args.actor is None:
         parser.error("--slot requires --actor")
+    if args.slot == 3 and args.estimator is not None:
+        parser.error("The WTW actor for key 3 already contains its estimator")
 
     import onnx
     import torch
     import yaml
 
     exporter = load_module(args.training_root / "ubuntu/training/export_mpc_policy.py", "_sysu219_actor_export")
+    if args.slot == 3:
+        data, manifest = export_omni_walk_actor(args.actor, args.training_root, torch, onnx, yaml)
+        manifest["keyboard_slot"] = args.slot
+        publish_models(args.output_dir, {"pure_hybrid_gait_key3": (data, manifest)}, exporter)
+        return
+
     models = {}
     estimator_manifest = None
     if args.estimator:

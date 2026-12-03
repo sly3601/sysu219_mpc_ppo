@@ -43,6 +43,11 @@ std::shared_ptr<WaveGenerator> WaveGenerator::makeSlowWalk() {
                                            Vec4(0.5, 0., 0.25, 0.75));  // FR, FL, RR, RL
 }
 
+std::shared_ptr<WaveGenerator> WaveGenerator::makeLowFrictionWalk() {
+    return std::make_shared<WaveGenerator>(kLowFrictionWalkPeriod, kLowFrictionWalkStanceRatio,
+                                           Vec4(0.5, 0., 0.25, 0.75));  // FR, FL, RR, RL
+}
+
 void WaveGenerator::startTrotFromStand() {
     if (st_ratio_ == kDiagonalTrotStanceRatio) {
         updateSynchronizedTrot(0, control_dt_);

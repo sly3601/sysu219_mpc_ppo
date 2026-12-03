@@ -116,14 +116,19 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
             const auto name = "pure_hybrid_gait_key" + std::to_string(key) + ".onnx";
             auto slot = std::make_unique<FlatPpoTracker>(interfaces, FlatPpoTracker::Mode::HybridGait, name);
             if (!slot->ready()) continue;
-            const bool slow_walk_slot = key == 4 && slot->usesSlowWalk();
+            const bool slow_walk_slot = (key == 3 && slot->usesOmniWtw()) ||
+                                        (key == 4 && slot->usesSlowWalk());
             if (!slow_walk_slot && (slot->usesSlowWalk() ||
                     slot->usesEqualHybridPhases() != tracker_.usesEqualHybridPhases())) {
                 RCLCPP_WARN(interfaces.node->get_logger(), "Ignoring %s: incompatible shared gait clock",
                             name.c_str());
                 continue;
             }
-            if (slow_walk_slot) slow_walk_slot_wave_ = WaveGenerator::makeSlowWalk();
+            if (slot->usesLowFrictionWtw()) {
+                low_friction_slot_wave_ = WaveGenerator::makeLowFrictionWalk();
+            } else if (slow_walk_slot && !slow_walk_slot_wave_) {
+                slow_walk_slot_wave_ = WaveGenerator::makeSlowWalk();
+            }
             hybrid_trackers_[i] = std::move(slot);
         }
     }
@@ -272,9 +277,10 @@ void StateTrotting::enter() {
         fail("actor or joint feedback unavailable at entry");
         return;
     }
-    if (slow_walk_slot_wave_ && active_tracker_->usesSlowWalk()) {
-        components_.wave_generator_.swap(slow_walk_slot_wave_);
-        slow_walk_slot_active_ = true;
+    auto& slot_wave = active_tracker_->usesLowFrictionWtw() ? low_friction_slot_wave_ : slow_walk_slot_wave_;
+    if (slot_wave && active_tracker_->usesSlowWalk()) {
+        components_.wave_generator_.swap(slot_wave);
+        swapped_slot_wave_ = &slot_wave;
     }
     if (hybrid_gait_)
         RCLCPP_INFO(ctrl_interfaces_.node->get_logger(), "[PPO_TROTTING] entered with policy key %d, period %.3f s",
@@ -316,7 +322,7 @@ Vec3 StateTrotting::requestedVelocityBody() const {
         const double lateralLimit = hybrid_gait_ && active_tracker_ ? active_tracker_->hybridLateralSpeedLimit() : 0.;
         if (lateralLimit > 0.0 && std::isfinite(motion.lx) && motion.lx != 0.0) {
             command.y() = lateralLimit * std::clamp(motion.lx, -1.0, 1.0);
-            return command;
+            if (!active_tracker_->usesOmniWtw()) return command;
         }
         if (std::isfinite(motion.ly)) command.x() = 0.3 * std::clamp(motion.ly, -1.0, 1.0);
         if (std::isfinite(motion.rx)) command.z() = -0.3 * std::clamp(motion.rx, -1.0, 1.0);
@@ -669,9 +675,9 @@ void StateTrotting::fail(const char* reason) {
 
 void StateTrotting::exit() {
     if (active_tracker_) active_tracker_->reset();
-    if (slow_walk_slot_active_) {
-        components_.wave_generator_.swap(slow_walk_slot_wave_);
-        slow_walk_slot_active_ = false;
+    if (swapped_slot_wave_) {
+        components_.wave_generator_.swap(*swapped_slot_wave_);
+        swapped_slot_wave_ = nullptr;
     }
     if (hybrid_gait_) {
         active_tracker_ = nullptr;
