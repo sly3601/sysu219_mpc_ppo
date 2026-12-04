@@ -27,8 +27,9 @@ public:
                                        double& requestedVx) const;
     bool usesEqualHybridPhases() const;
     bool usesSlowWalk() const;
-    bool usesOmniWtw() const;
-    bool usesLowFrictionWtw() const;
+    bool acceptsMixedWalkCommand() const;
+    bool usesOneSecondWalk() const;
+    bool usesGentleStopWalk() const;
     const std::array<int, 4>& slowWalkPreviewContacts() const;
     double hybridLateralSpeedLimit() const;
     void reset();

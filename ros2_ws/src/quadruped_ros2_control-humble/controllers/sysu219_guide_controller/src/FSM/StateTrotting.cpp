@@ -116,7 +116,7 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
             const auto name = "pure_hybrid_gait_key" + std::to_string(key) + ".onnx";
             auto slot = std::make_unique<FlatPpoTracker>(interfaces, FlatPpoTracker::Mode::HybridGait, name);
             if (!slot->ready()) continue;
-            const bool slow_walk_slot = (key == 3 && slot->usesOmniWtw()) ||
+            const bool slow_walk_slot = (key == 3 && slot->acceptsMixedWalkCommand()) ||
                                         (key == 4 && slot->usesSlowWalk());
             if (!slow_walk_slot && (slot->usesSlowWalk() ||
                     slot->usesEqualHybridPhases() != tracker_.usesEqualHybridPhases())) {
@@ -124,7 +124,7 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
                             name.c_str());
                 continue;
             }
-            if (slot->usesLowFrictionWtw()) {
+            if (slot->usesOneSecondWalk()) {
                 low_friction_slot_wave_ = WaveGenerator::makeLowFrictionWalk();
             } else if (slow_walk_slot && !slow_walk_slot_wave_) {
                 slow_walk_slot_wave_ = WaveGenerator::makeSlowWalk();
@@ -135,7 +135,7 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
     motion_subscription_ = interfaces.node->create_subscription<control_input_msgs::msg::Inputs>(
         "/trotting_motion_input", rclcpp::QoS(1),
         [buffer = motion_](const control_input_msgs::msg::Inputs& msg) {
-            buffer->writeFromNonRT({msg.lx, msg.ly, msg.rx, std::chrono::steady_clock::now()});
+            buffer->writeFromNonRT({msg.lx, msg.ly, msg.rx, msg.command, std::chrono::steady_clock::now()});
         });
     auto status = rclcpp::create_publisher<std_msgs::msg::Empty>(
         interfaces.node, "/trotting_active", rclcpp::QoS(1).best_effort());
@@ -277,7 +277,7 @@ void StateTrotting::enter() {
         fail("actor or joint feedback unavailable at entry");
         return;
     }
-    auto& slot_wave = active_tracker_->usesLowFrictionWtw() ? low_friction_slot_wave_ : slow_walk_slot_wave_;
+    auto& slot_wave = active_tracker_->usesOneSecondWalk() ? low_friction_slot_wave_ : slow_walk_slot_wave_;
     if (slot_wave && active_tracker_->usesSlowWalk()) {
         components_.wave_generator_.swap(slot_wave);
         swapped_slot_wave_ = &slot_wave;
@@ -316,13 +316,24 @@ void StateTrotting::enter() {
 
 Vec3 StateTrotting::requestedVelocityBody() const {
     Vec3 command = Vec3::Zero();
-    const auto motion = *motion_->readFromRT();
+    auto motion = *motion_->readFromRT();
     if (motion.received_at >= entry_at_ &&
         std::chrono::steady_clock::now() - motion.received_at <= std::chrono::milliseconds(250)) {
+        // The keyboard tags held forward, lateral and yaw axes in /trotting_motion_input.
+        // Older publishers still supply all three motion values directly.
+        constexpr std::int32_t kKeyboardHeldAxesTag = 0x100;
+        constexpr std::int32_t kForwardHeld = 1 << 0, kLateralHeld = 1 << 1, kYawHeld = 1 << 2;
+        constexpr auto kAxisMask = kForwardHeld | kLateralHeld | kYawHeld;
+        if (active_tracker_ && active_tracker_->usesGentleStopWalk() &&
+            (motion.keyboard_axes & ~kAxisMask) == kKeyboardHeldAxesTag) {
+            if (!(motion.keyboard_axes & kForwardHeld)) motion.ly = 0.0;
+            if (!(motion.keyboard_axes & kLateralHeld)) motion.lx = 0.0;
+            if (!(motion.keyboard_axes & kYawHeld)) motion.rx = 0.0;
+        }
         const double lateralLimit = hybrid_gait_ && active_tracker_ ? active_tracker_->hybridLateralSpeedLimit() : 0.;
         if (lateralLimit > 0.0 && std::isfinite(motion.lx) && motion.lx != 0.0) {
             command.y() = lateralLimit * std::clamp(motion.lx, -1.0, 1.0);
-            if (!active_tracker_->usesOmniWtw()) return command;
+            if (!active_tracker_->acceptsMixedWalkCommand()) return command;
         }
         if (std::isfinite(motion.ly)) command.x() = 0.3 * std::clamp(motion.ly, -1.0, 1.0);
         if (std::isfinite(motion.rx)) command.z() = -0.3 * std::clamp(motion.rx, -1.0, 1.0);

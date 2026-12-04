@@ -11,6 +11,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cstdint>
 
 namespace {
 constexpr double hold_threshold_seconds = 0.10;
@@ -18,6 +19,8 @@ constexpr double ramp_seconds = 3.0 - hold_threshold_seconds;
 constexpr auto trotting_timeout = std::chrono::milliseconds(250);
 
 enum Axis { Forward, Lateral, Turn };
+// Optional held-axis bits on /trotting_motion_input for the gentle-stop actor.
+constexpr std::int32_t kKeyboardHeldAxesTag = 0x100;
 
 struct MotionKey {
     int key;
@@ -199,6 +202,10 @@ void KeyboardInput::update() {
     motion.ly = motion_axes_[Forward].fraction(now);
     motion.lx = motion_axes_[Lateral].fraction(now);
     motion.rx = motion_axes_[Turn].fraction(now);
+    motion.command = kKeyboardHeldAxesTag;
+    for (std::size_t axis = 0; axis < motion_axes_.size(); ++axis) {
+        if (motion_axes_[axis].direction() != 0) motion.command |= (1 << axis);
+    }
     if (motion.ly == 0.0f && motion.lx == 0.0f && motion.rx == 0.0f &&
         std::none_of(motion_axes_.begin(), motion_axes_.end(), [](const AxisMotion& axis) {
             return axis.positive_held || axis.negative_held;

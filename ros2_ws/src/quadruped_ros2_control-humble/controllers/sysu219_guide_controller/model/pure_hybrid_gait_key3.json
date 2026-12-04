@@ -1,30 +1,22 @@
 {
-  "checkpoint": "model_11625.pt",
-  "run": "2026-12-03_23-27-34",
-  "checkpoint_sha256": "4bff3b865cac50e9677f168ac3faa82a78d2338bb32ee3d2fe8fba8726b2ea1c",
+  "checkpoint": "model_4175.pt",
+  "run": "2026-12-05_00-24-15",
+  "checkpoint_sha256": "e2745a19ee956478e52a61465e0cd0a6d969e6eba9adf298cf49ff96f8e3f427",
   "contract": {
-    "id": "sysu219.omni_walk.wtw_history49x30.low_friction.v1",
-    "input": {
-      "name": "history",
-      "shape": [
-        1,
-        30,
-        49
-      ],
-      "dtype": "float32"
-    },
-    "output": {
-      "name": "actions",
-      "shape": [
-        1,
-        12
-      ],
-      "dtype": "float32"
-    },
-    "policy_period_s": 0.02,
-    "controller_period_s": 0.004,
-    "history_order": "oldest to newest",
-    "history_reset": "fill all frames with first sample",
+    "id": "sysu219.pure_hybrid_gait76.inekf_low_speed_walk.v1",
+    "observation_width": 76,
+    "observation_terms": [
+      "base_ang_vel",
+      "projected_gravity",
+      "velocity_commands",
+      "joint_pos",
+      "joint_vel",
+      "actions",
+      "local_gait_reference",
+      "odometry_linear_velocity",
+      "pitch_target",
+      "standing_yaw_error"
+    ],
     "actor_joint_order": [
       "FL_hip_joint",
       "FR_hip_joint",
@@ -39,66 +31,6 @@
       "RL_calf_joint",
       "RR_calf_joint"
     ],
-    "frame_fields": [
-      [
-        "joint_position_rad",
-        12
-      ],
-      [
-        "joint_velocity_rad_s",
-        12
-      ],
-      [
-        "projected_gravity_body",
-        3
-      ],
-      [
-        "body_angular_velocity_rad_s",
-        3
-      ],
-      [
-        "previous_sent_joint_position_rad",
-        12
-      ],
-      [
-        "policy_command_vx_vy_yaw_rate",
-        3
-      ],
-      [
-        "activity_scaled_stance_or_swing_progress",
-        4
-      ]
-    ],
-    "first_previous_target": "first observed joint position",
-    "estimated_features": [
-      "body_vx_m_s",
-      "body_vy_m_s",
-      "body_vz_m_s",
-      "effective_dynamic_foot_friction"
-    ],
-    "command_abs_limits": [
-      0.3,
-      0.25,
-      0.3
-    ],
-    "period_s": 1.0,
-    "stance_s": 0.78,
-    "swing_s": 0.22,
-    "phase_leg_order": [
-      "FR",
-      "FL",
-      "RR",
-      "RL"
-    ],
-    "phase_bias_s": [
-      0.5,
-      0.0,
-      0.25,
-      0.75
-    ],
-    "entry_cycle": 0.5,
-    "phase_advances_at_zero_command": true,
-    "training_pitch_target_rad": -0.059341194567807204,
     "q0_rad": [
       0.0,
       0.0,
@@ -113,6 +45,8 @@
       -1.3,
       -1.3
     ],
+    "policy_period_s": 0.02,
+    "controller_period_s": 0.004,
     "action_scale_rad": 0.25,
     "kp": [
       260.0,
@@ -158,20 +92,62 @@
     ],
     "entry_duration_s": 0.5,
     "target_smoothing_each_tau_s": 0.01,
-    "phase_activity": {
-      "reference_initial": [
-        0.0,
-        0.0,
-        0.0
-      ],
-      "reference_slew_per_tick": 0.009,
-      "full_activity_speed_m_s": 0.1,
-      "yaw_weight_m": 0.35,
-      "curve": "smoothstep"
+    "velocity_frame": "current heading axes in XY, world Z",
+    "planar_velocity_source": "inekf_10hz",
+    "odometry_velocity_alpha": 0.6726238018,
+    "planar_velocity_columns_zero_based": [
+      71,
+      72
+    ],
+    "command_abs_limits": [
+      0.3,
+      0.25,
+      0.3
+    ],
+    "forward_only": false,
+    "period_s": 1.0,
+    "stance_s": 0.78,
+    "swing_s": 0.22,
+    "phase_leg_order": [
+      "FR",
+      "FL",
+      "RR",
+      "RL"
+    ],
+    "phase_bias_s": [
+      0.5,
+      0.0,
+      0.25,
+      0.75
+    ],
+    "entry_cycle": 0.5,
+    "gait_reference_lookahead_s": 0.02,
+    "gait_reference_command_slew_m_s2": 0.45,
+    "gait_reference_command_filter_tau_s": 0.0,
+    "gait_reference_swing_height_m": 0.07,
+    "gait_reference_forward_bias_m": 0.0,
+    "gait_reference_full_activity_speed_m_s": 0.1,
+    "pitch_target_rad": -0.059341194567807204,
+    "heading_target": "first post-entry heading plus integrated effective yaw rate",
+    "gait_reference_axis_speed": [
+      1.0,
+      1.0,
+      0.35
+    ],
+    "gait_reference_swing_apex_hold_s": 0.0,
+    "gait_reference_swing_lift_scale": "sqrt of activity latched at lift-off",
+    "gentle_stop": {
+      "zero_command": "all three operator axes equal zero",
+      "min_duration_s": 0.36,
+      "max_duration_s": 1.4,
+      "duration": "ceil to policy ticks with linear max-normalized-axis speed interpolation",
+      "curve": "quintic remaining fraction",
+      "first_sample": "one policy tick into stop",
+      "allow_liftoff": "at least one swing remains before stop ends"
     }
   },
-  "contract_sha256": "f4630a189d7202399967f976845ae1b9a3d4a6ee93f8cdeeeeb2db8a4d591437",
-  "onnx_sha256": "f8c2e4306bd1c016df23b8d02b8fcaea3a01d0cfd6e4ae12a54faabe0e380345",
-  "onnx_reference_vs_torch_max_abs": 4.0978193283081055e-07,
+  "contract_sha256": "98cd087f121537c2f69270ea8228c622cca6e246e7a213e14e172afcb11a5ffe",
+  "onnx_sha256": "eb600cfa39f4ff74be11ea6d473ad8de4cbad99990aa9e94ddb48d6376b756f2",
+  "onnx_reference_vs_torch_max_abs": 5.7220458984375e-06,
   "keyboard_slot": 3
 }

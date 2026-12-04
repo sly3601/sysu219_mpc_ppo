@@ -51,6 +51,7 @@ public:
 private:
     struct MotionInput {
         double lx = 0.0, ly = 0.0, rx = 0.0;
+        std::int32_t keyboard_axes = 0;
         std::chrono::steady_clock::time_point received_at{};
     };
     struct CyclePoseSample {

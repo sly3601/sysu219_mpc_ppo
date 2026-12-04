@@ -16,6 +16,7 @@ HISTORY_POLICY_ID = "sysu219.pure_hybrid_gait76.slow_walk_history_velocity.v1"
 ESTIMATOR_ID = "sysu219.history_velocity49x30.slow_walk.v1"
 OMNI_WALK_POLICY_ID = "sysu219.omni_walk.wtw_history49x30.v1"
 LOW_FRICTION_WTW_POLICY_ID = "sysu219.omni_walk.wtw_history49x30.low_friction.v1"
+GENTLE_STOP_POLICY_ID = "sysu219.pure_hybrid_gait76.inekf_low_speed_walk.v1"
 MODEL_NAMES = {
     ODOMETRY_POLICY_ID: "pure_slow_walk_ppo",
     HISTORY_POLICY_ID: "pure_history_slow_walk_ppo",
@@ -43,9 +44,9 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def actor_contract(contract_id):
+def actor_contract(contract_id, *, hold_swing_apex=True):
     history = contract_id == HISTORY_POLICY_ID
-    return {
+    contract = {
         "id": contract_id,
         "observation_width": POLICY_WIDTH,
         "observation_terms": POLICY_TERMS,
@@ -80,6 +81,31 @@ def actor_contract(contract_id):
         "pitch_target_rad": 0.0,
         "heading_target": "first post-entry heading, retained until exit",
     }
+    if contract_id == GENTLE_STOP_POLICY_ID:
+        contract.update(
+            command_abs_limits=[0.30, 0.25, 0.30],
+            forward_only=False,
+            period_s=1.0,
+            stance_s=0.78,
+            swing_s=0.22,
+            phase_bias_s=[0.5, 0.0, 0.25, 0.75],
+            gait_reference_command_filter_tau_s=0.0,
+            gait_reference_axis_speed=[1.0, 1.0, 0.35],
+            gait_reference_swing_apex_hold_s=POLICY_PERIOD_S if hold_swing_apex else 0.0,
+            gait_reference_swing_lift_scale="sqrt of activity latched at lift-off",
+            pitch_target_rad=math.radians(-3.4),
+            heading_target="first post-entry heading plus integrated effective yaw rate",
+            gentle_stop={
+                "zero_command": "all three operator axes equal zero",
+                "min_duration_s": 0.36,
+                "max_duration_s": 1.40,
+                "duration": "ceil to policy ticks with linear max-normalized-axis speed interpolation",
+                "curve": "quintic remaining fraction",
+                "first_sample": "one policy tick into stop",
+                "allow_liftoff": "at least one swing remains before stop ends",
+            },
+        )
+    return contract
 
 
 def estimator_contract():
@@ -176,6 +202,45 @@ def read_checkpoint(path, torch):
     return checkpoint, sha256(data)
 
 
+def validate_gentle_stop_params(params, agent, env, contract):
+    playback = json.loads((params / "playback_inputs.json").read_text(encoding="utf-8"))
+    if playback["policy_contract"] != contract["id"]:
+        raise ValueError("The playback archive and checkpoint declare different InEKF contracts.")
+    if (agent["actor"]["class_name"] != "MLPModel" or agent["algorithm"]["class_name"] != "PPO"
+            or list(map(int, agent["actor"]["hidden_dims"])) != [128, 128, 128]):
+        raise ValueError("Expected the direct InEKF PPO actor.")
+    command = env["commands"]["base_velocity"]
+    playback_command = playback["environment"]["commands"]["base_velocity"]
+    cosine_profile = contract["gait_reference_swing_apex_hold_s"] == 0.0
+    if playback_command.get("gait_key9_swing_tracking", False) is not cosine_profile:
+        raise ValueError("The InEKF environment and playback archive declare different swing profiles.")
+    enabled = ("omni_walking", "low_friction_walking", "gait_low_speed_scaling", "gait_gentle_stop")
+    disabled = ("standard_trot", "free_swing", "feature_swing", "buffered_operator",
+                "odometry_hold_feedback", "fixedstand_cycle_motion", "pure_lateral_motion")
+    if (not all(command[name] == "true" for name in enabled)
+            or not all(command[name] == "false" for name in disabled)
+            or list(map(float, command["omni_velocity_limits"])) != contract["command_abs_limits"]
+            or float(command["gait_swing_time_s"]) != contract["swing_s"]
+            or float(command["gait_swing_height_m"]) != contract["gait_reference_swing_height_m"]
+            or float(command["gait_minimum_swing_height_m"]) != contract["gait_reference_swing_height_m"]
+            or float(command["odometry_period_s"]) != contract["controller_period_s"]
+            or float(command["odometry_policy_filter_tau_s"]) != 0.0
+            or float(command["policy_y_velocity_scale"]) != 1.0):
+        raise ValueError("The InEKF archive does not match the 1 s omnidirectional gentle-stop recipe.")
+    terms = env["observations"]["policy"]
+    expected_functions = [
+        "base_angular_velocity", "gravity_projection", "generated_commands",
+        "relative_joint_position", "relative_joint_velocity", "last_action", "local_gait_reference",
+        "odometry_linear_velocity", "pitch_target", "standing_yaw_error",
+    ]
+    if (terms["concatenate_terms"] != "true" or terms["history_length"] != "null"
+            or terms["velocity_commands"]["params"] != {"command_name": "base_velocity"}
+            or [terms[name]["func"].rsplit(":", 1)[-1] for name in POLICY_TERMS] != expected_functions
+            or any(terms[name]["history_length"] != "0" or terms[name]["modifiers"] != "null"
+                   for name in POLICY_TERMS)):
+        raise ValueError("The direct InEKF actor expects the archived 76-value observation functions.")
+
+
 def validate_actor_params(path, contract_id, yaml):
     params = path.parent / "params"
     if (params / "policy_contract.txt").read_text(encoding="utf-8").strip() != contract_id:
@@ -192,12 +257,18 @@ def validate_actor_params(path, contract_id, yaml):
     if ordered != POLICY_TERMS or any(terms[key][field] != "null" for key in ordered for field in ("clip", "scale")):
         raise ValueError(f"Unexpected slow-walk observation order or preprocessing: {ordered}")
     command = env["commands"]["base_velocity"]
+    key9_swing = command.get("gait_key9_swing_tracking", "false")
+    if contract_id == GENTLE_STOP_POLICY_ID and key9_swing not in ("true", "false"):
+        raise ValueError("The archived InEKF swing-profile flag must be boolean.")
+    contract = actor_contract(contract_id, hold_swing_apex=key9_swing != "true")
     if (any(command[field] != "true" for field in ("walking", "single_leg_walk", "fixedstand_pitch", "fixedstand_heading"))
             or not command["class_type"].endswith("hybrid_gait_env_cfg:HybridTrotCommand")
-            or float(command["gait_stance_time_s"]) != 1.175
+            or float(command["gait_stance_time_s"]) != contract["stance_s"]
             or float(command["odometry_velocity_filter_cutoff_hz"]) != 10.0
-            or list(map(float, command["standing_pitch_range_rad"])) != [0.0, 0.0]):
-        raise ValueError("Expected the 1.50 s slow-walk recipe with zero target pitch and 10 Hz velocity observations.")
+            or list(map(float, command["standing_pitch_range_rad"])) != [contract["pitch_target_rad"]] * 2):
+        raise ValueError("Unexpected slow-walk timing, target pitch, or 10 Hz velocity settings.")
+    if contract_id == GENTLE_STOP_POLICY_ID:
+        validate_gentle_stop_params(params, agent, env, contract)
     robot = env["scene"]["robot"]
     q0 = robot["init_state"]["joint_pos"]
     if [float(q0[joint]) for joint in JOINTS] != Q0:
@@ -217,6 +288,7 @@ def validate_actor_params(path, contract_id, yaml):
             or any((float(motor["stiffness"][pattern]), float(motor["damping"][pattern])) != (260.0, 3.8)
                    for pattern in BOUNDS)):
         raise ValueError("The exported actor's training gains or joint bounds differ from ROS 2.")
+    return contract
 
 
 def bundle_files(model, checkpoint_path, checkpoint_sha, contract, max_error, onnx, *, additional_metadata=None):
@@ -245,13 +317,14 @@ def bundle_files(model, checkpoint_path, checkpoint_sha, contract, max_error, on
     return data, manifest
 
 
-def export_actor(path, exporter, torch, onnx, yaml, estimator_manifest):
+def export_actor(path, exporter, torch, onnx, yaml, estimator_manifest, *, gentle_stop=False):
     checkpoint, checkpoint_sha = read_checkpoint(path, torch)
     infos = checkpoint.get("infos") or {}
     contract_id = infos.get("sysu219_policy_contract")
-    if contract_id not in (ODOMETRY_POLICY_ID, HISTORY_POLICY_ID):
+    supported = (GENTLE_STOP_POLICY_ID,) if gentle_stop else (ODOMETRY_POLICY_ID, HISTORY_POLICY_ID)
+    if contract_id not in supported:
         raise ValueError(f"Checkpoint does not declare a supported slow-walk policy: {contract_id!r}")
-    validate_actor_params(path, contract_id, yaml)
+    contract = validate_actor_params(path, contract_id, yaml)
     extra = {}
     if contract_id == HISTORY_POLICY_ID:
         expected_sha = infos.get("sysu219_history_estimator_sha256")
@@ -265,7 +338,7 @@ def export_actor(path, exporter, torch, onnx, yaml, estimator_manifest):
     model = exporter.create_graph(state, POLICY_WIDTH, reference_start=45)
     with torch.inference_mode():
         max_error = exporter.check_numerics(model, state, POLICY_WIDTH, gravity_z_index=5)
-    return bundle_files(model, path, checkpoint_sha, actor_contract(contract_id), max_error, onnx,
+    return bundle_files(model, path, checkpoint_sha, contract, max_error, onnx,
                         additional_metadata=extra)
 
 
@@ -445,7 +518,7 @@ def main():
     parser.add_argument("--actor", type=Path, help="Archived baseline, history, or WTW PPO checkpoint with its params/.")
     parser.add_argument("--estimator", type=Path, help="Archived supervised estimation checkpoint.")
     parser.add_argument("--slot", type=int, choices=(3, 4),
-                        help="Export an omni-walk WTW actor to key 3 or a slow-walk InEKF baseline to key 4.")
+                        help="Export a gentle-stop InEKF or WTW actor to key 3, or the InEKF baseline to key 4.")
     parser.add_argument("--training-root", type=Path, default=Path.home() / "sysu219_mpc_ppo_training",
                         help="Local copy of the SYSU219 training repository.")
     parser.add_argument("--output-dir", type=Path, default=Path(__file__).resolve().parents[1] / "model",
@@ -456,7 +529,7 @@ def main():
     if args.slot is not None and args.actor is None:
         parser.error("--slot requires --actor")
     if args.slot == 3 and args.estimator is not None:
-        parser.error("The WTW actor for key 3 already contains its estimator")
+        parser.error("Key 3 does not use a separate history estimator")
 
     import onnx
     import torch
@@ -464,7 +537,11 @@ def main():
 
     exporter = load_module(args.training_root / "ubuntu/training/export_mpc_policy.py", "_sysu219_actor_export")
     if args.slot == 3:
-        data, manifest = export_omni_walk_actor(args.actor, args.training_root, torch, onnx, yaml)
+        contract_id = (args.actor.parent / "params" / "policy_contract.txt").read_text(encoding="utf-8").strip()
+        if contract_id == GENTLE_STOP_POLICY_ID:
+            data, manifest = export_actor(args.actor, exporter, torch, onnx, yaml, None, gentle_stop=True)
+        else:
+            data, manifest = export_omni_walk_actor(args.actor, args.training_root, torch, onnx, yaml)
         manifest["keyboard_slot"] = args.slot
         publish_models(args.output_dir, {"pure_hybrid_gait_key3": (data, manifest)}, exporter)
         return

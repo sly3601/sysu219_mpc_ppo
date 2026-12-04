@@ -26,7 +26,7 @@ ros2 run keyboard_input keyboard_input
 The keys map directly to the `command` field of `control_input_msgs/msg/Inputs`:
 
 When launched with `policy:=hybrid`, keys `3`, `4`, `5`, `6`, `7`, and `9` select PPO
-policies from settled FIXEDSTAND. Key `3` selects the omnidirectional WTW policy and key
+policies from settled FIXEDSTAND. Key `3` selects the omnidirectional InEKF gentle-stop policy and key
 `4` selects the forward-walking InEKF baseline. These keys are ignored while trotting. Press `2` and wait for FIXEDSTAND
 before selecting another policy. The old assignments for these six keys have been removed.
 
@@ -48,8 +48,8 @@ before selecting another policy. The old assignments for these six keys have bee
 ### 1.2 Control Input
 * `W/S` moves forward or backward, `Z/C` moves left or right, and `A/D` turns left or right.
 * The keyboard sends all three axes together. Key `3` accepts combinations such as `W+Z+A`.
-  Each axis ramps independently, reaches its limit after about 3 seconds and ramps down on release.
-  Holding both directions on one axis ramps that axis down to zero.
+  Each axis reaches its limit after about 3 seconds. On release, key `3` uses the controller's gentle
+  stop and the older policy slots use the keyboard ramp. Holding both directions requests zero on that axis.
 * Space clears all movement commands immediately. `I/K` and `J/L` retain the fixed-pose adjustments outside trotting.
 
 ## 2. FixedStand Offset Keyboard

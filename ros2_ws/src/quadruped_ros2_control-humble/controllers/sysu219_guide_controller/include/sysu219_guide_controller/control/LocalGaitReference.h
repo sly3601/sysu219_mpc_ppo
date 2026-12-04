@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Eigen/Core>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -9,7 +10,9 @@
 // Leg order is FR, FL, RR, RL. Position and velocity refer to the foot-link centers.
 class LocalGaitReference {
 public:
-    explicit LocalGaitReference(double nominal_x_offset = 0.) : nominal_x_offset_(nominal_x_offset) {}
+    explicit LocalGaitReference(double nominal_x_offset = 0., bool direct_command = false,
+                                bool hold_swing_apex = false)
+        : nominal_x_offset_(nominal_x_offset), direct_command_(direct_command), hold_swing_apex_(hold_swing_apex) {}
 
     static constexpr double nominalZ() { return kNominalZ; }
 
@@ -44,8 +47,12 @@ private:
     std::array<float, 26> plan(const Eigen::Vector3d& command_body, double angle,
                                const std::array<int, 4>& next_contact, const std::array<double, 4>& next_phase,
                                double sample_interval, double stance_time, double swing_time) {
-        const double alpha = -std::expm1(-sample_interval / kCommandTimeConstant);
-        filtered_command_ += alpha * (command_body - filtered_command_);
+        if (direct_command_) {
+            filtered_command_ = command_body;
+        } else {
+            const double alpha = -std::expm1(-sample_interval / kCommandTimeConstant);
+            filtered_command_ += alpha * (command_body - filtered_command_);
+        }
 
         std::array<float, 26> reference{};
         reference[0] = static_cast<float>(std::sin(angle));
@@ -67,8 +74,20 @@ private:
                 offset = stance_time * (u2 * (3.0 - 2.0 * u) - 0.5)
                        - swing_time * (u - 3.0 * u2 + 2.0 * u2 * u);
                 speed = stance_time / swing_time * 6.0 * u * (1.0 - u) - (1.0 - 6.0 * u + 6.0 * u2);
-                z += 0.5 * kHeight * (1.0 - std::cos(kTau * u));
-                vz = 0.5 * kTau * kHeight / swing_time * std::sin(kTau * u);
+                if (hold_swing_apex_) {
+                    // Keep the peak of the vertical profile flat for one policy tick.
+                    const double glide = 0.5 * (1.0 - std::min(kActorPeriod / swing_time, 0.5));
+                    const double folded = std::min(u, 1.0 - u);
+                    const double apex_angle = 0.5 * kTau * std::min(folded / glide, 1.0);
+                    z += 0.5 * kHeight * (1.0 - std::cos(apex_angle));
+                    if (folded < glide) {
+                        const double direction = u < 0.5 ? 1.0 : -1.0;
+                        vz = 0.25 * kTau * kHeight / (glide * swing_time) * std::sin(apex_angle) * direction;
+                    }
+                } else {
+                    z += 0.5 * kHeight * (1.0 - std::cos(kTau * u));
+                    vz = 0.5 * kTau * kHeight / swing_time * std::sin(kTau * u);
+                }
             }
             const std::size_t index = 3 * leg;
             reference[2 + index] = static_cast<float>(foot_x + vx * offset);
@@ -106,4 +125,6 @@ private:
     int phase_ = kHalfCycle;
     Eigen::Vector3d filtered_command_ = Eigen::Vector3d::Zero();
     double nominal_x_offset_;
+    bool direct_command_;
+    bool hold_swing_apex_;
 };
