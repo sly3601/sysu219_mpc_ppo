@@ -1,7 +1,7 @@
 {
-  "checkpoint": "model_5875.pt",
-  "run": "2026-12-03_14-24-29",
-  "checkpoint_sha256": "ed84af1f3ebc7e059509da97fc3eb37eaa84bbc0b14a0acdb986cf53a7e4f891",
+  "checkpoint": "model_11625.pt",
+  "run": "2026-12-03_23-27-34",
+  "checkpoint_sha256": "4bff3b865cac50e9677f168ac3faa82a78d2338bb32ee3d2fe8fba8726b2ea1c",
   "contract": {
     "id": "sysu219.omni_walk.wtw_history49x30.low_friction.v1",
     "input": {
@@ -171,7 +171,7 @@
     }
   },
   "contract_sha256": "f4630a189d7202399967f976845ae1b9a3d4a6ee93f8cdeeeeb2db8a4d591437",
-  "onnx_sha256": "d2f9b0f41a5db986c670738572240cd617429af7697154e63bab436a4a5bf21e",
-  "onnx_reference_vs_torch_max_abs": 3.5762786865234375e-07,
+  "onnx_sha256": "f8c2e4306bd1c016df23b8d02b8fcaea3a01d0cfd6e4ae12a54faabe0e380345",
+  "onnx_reference_vs_torch_max_abs": 4.0978193283081055e-07,
   "keyboard_slot": 3
 }
