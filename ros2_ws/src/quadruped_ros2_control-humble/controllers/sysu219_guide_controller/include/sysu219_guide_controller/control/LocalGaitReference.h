@@ -16,6 +16,16 @@ public:
 
     static constexpr double nominalZ() { return kNominalZ; }
 
+    std::array<float, 26> standingReference() const {
+        std::array<float, 26> reference{};
+        for (std::size_t leg = 0; leg < kFeet.size(); ++leg) {
+            reference[2 + 3 * leg] = static_cast<float>(kFeet[leg].x + nominal_x_offset_);
+            reference[3 + 3 * leg] = static_cast<float>(kFeet[leg].y);
+            reference[4 + 3 * leg] = static_cast<float>(kNominalZ);
+        }
+        return reference;
+    }
+
     void reset() {
         phase_ = kHalfCycle;
         filtered_command_.setZero();

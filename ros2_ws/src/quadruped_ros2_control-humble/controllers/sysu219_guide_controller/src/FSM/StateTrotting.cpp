@@ -116,17 +116,19 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
             const auto name = "pure_hybrid_gait_key" + std::to_string(key) + ".onnx";
             auto slot = std::make_unique<FlatPpoTracker>(interfaces, FlatPpoTracker::Mode::HybridGait, name);
             if (!slot->ready()) continue;
-            const bool slow_walk_slot = (key == 3 && slot->acceptsMixedWalkCommand()) ||
-                                        (key == 4 && slot->usesSlowWalk());
-            if (!slow_walk_slot && (slot->usesSlowWalk() ||
+            const bool individual_clock = (key == 3 && slot->acceptsMixedWalkCommand()) ||
+                                          (key == 4 && slot->usesSlowWalk());
+            if (!individual_clock && (slot->usesSlowWalk() ||
                     slot->usesEqualHybridPhases() != tracker_.usesEqualHybridPhases())) {
                 RCLCPP_WARN(interfaces.node->get_logger(), "Ignoring %s: incompatible shared gait clock",
                             name.c_str());
                 continue;
             }
-            if (slot->usesOneSecondWalk()) {
+            if (slot->usesStandardTrot()) {
+                diagonal_slot_wave_ = WaveGenerator::makeDiagonalTrot();
+            } else if (slot->usesOneSecondWalk()) {
                 low_friction_slot_wave_ = WaveGenerator::makeLowFrictionWalk();
-            } else if (slow_walk_slot && !slow_walk_slot_wave_) {
+            } else if (individual_clock && !slow_walk_slot_wave_) {
                 slow_walk_slot_wave_ = WaveGenerator::makeSlowWalk();
             }
             hybrid_trackers_[i] = std::move(slot);
@@ -250,9 +252,9 @@ void StateTrotting::updateSynchronizedGaitClock(const rclcpp::Time& time, const 
     gait_elapsed_ns_ = std::max<std::int64_t>(0, time.nanoseconds() - gait_start_ns_);
     auto& wave = *components_.wave_generator_;
     wave.updateSynchronizedTrot(gait_elapsed_ns_, period.seconds());
-    if (active_tracker_ && active_tracker_->usesSlowWalk()) {
-        // A slow-walk swing is only allowed if the preceding policy preview latched it.
-        const auto& preview = active_tracker_->slowWalkPreviewContacts();
+    if (active_tracker_ && (active_tracker_->usesSlowWalk() || active_tracker_->usesStandardTrot())) {
+        // A swing is only allowed if the preceding policy preview latched it.
+        const auto& preview = active_tracker_->plannedContactPreview();
         for (std::size_t leg = 0; leg < preview.size(); ++leg) {
             if (preview[leg] && !wave.contact_(leg)) {
                 wave.contact_(leg) = 1;
@@ -277,10 +279,15 @@ void StateTrotting::enter() {
         fail("actor or joint feedback unavailable at entry");
         return;
     }
-    auto& slot_wave = active_tracker_->usesOneSecondWalk() ? low_friction_slot_wave_ : slow_walk_slot_wave_;
-    if (slot_wave && active_tracker_->usesSlowWalk()) {
-        components_.wave_generator_.swap(slot_wave);
-        swapped_slot_wave_ = &slot_wave;
+    auto* slot_wave = &slow_walk_slot_wave_;
+    if (active_tracker_->usesStandardTrot()) {
+        slot_wave = &diagonal_slot_wave_;
+    } else if (active_tracker_->usesOneSecondWalk()) {
+        slot_wave = &low_friction_slot_wave_;
+    }
+    if (*slot_wave && (active_tracker_->usesSlowWalk() || active_tracker_->usesStandardTrot())) {
+        components_.wave_generator_.swap(*slot_wave);
+        swapped_slot_wave_ = slot_wave;
     }
     if (hybrid_gait_)
         RCLCPP_INFO(ctrl_interfaces_.node->get_logger(), "[PPO_TROTTING] entered with policy key %d, period %.3f s",
@@ -324,7 +331,7 @@ Vec3 StateTrotting::requestedVelocityBody() const {
         constexpr std::int32_t kKeyboardHeldAxesTag = 0x100;
         constexpr std::int32_t kForwardHeld = 1 << 0, kLateralHeld = 1 << 1, kYawHeld = 1 << 2;
         constexpr auto kAxisMask = kForwardHeld | kLateralHeld | kYawHeld;
-        if (active_tracker_ && active_tracker_->usesGentleStopWalk() &&
+        if (active_tracker_ && active_tracker_->usesImmediateKeyRelease() &&
             (motion.keyboard_axes & ~kAxisMask) == kKeyboardHeldAxesTag) {
             if (!(motion.keyboard_axes & kForwardHeld)) motion.ly = 0.0;
             if (!(motion.keyboard_axes & kLateralHeld)) motion.lx = 0.0;
@@ -335,7 +342,9 @@ Vec3 StateTrotting::requestedVelocityBody() const {
             command.y() = lateralLimit * std::clamp(motion.lx, -1.0, 1.0);
             if (!active_tracker_->acceptsMixedWalkCommand()) return command;
         }
-        if (std::isfinite(motion.ly)) command.x() = 0.3 * std::clamp(motion.ly, -1.0, 1.0);
+        const double forwardLimit = active_tracker_ && active_tracker_->usesStandardTrot()
+            ? FlatPpoTracker::kStandardTrotPlanarSpeedLimit : 0.3;
+        if (std::isfinite(motion.ly)) command.x() = forwardLimit * std::clamp(motion.ly, -1.0, 1.0);
         if (std::isfinite(motion.rx)) command.z() = -0.3 * std::clamp(motion.rx, -1.0, 1.0);
     }
     return command;

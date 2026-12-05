@@ -89,6 +89,7 @@ private:
     // Swapped with the primary wave only while running the corresponding walking slot.
     std::shared_ptr<WaveGenerator> slow_walk_slot_wave_;
     std::shared_ptr<WaveGenerator> low_friction_slot_wave_;
+    std::shared_ptr<WaveGenerator> diagonal_slot_wave_;
     std::shared_ptr<WaveGenerator>* swapped_slot_wave_ = nullptr;
     FlatPpoTracker* active_tracker_;
     int selected_key_ = 0;

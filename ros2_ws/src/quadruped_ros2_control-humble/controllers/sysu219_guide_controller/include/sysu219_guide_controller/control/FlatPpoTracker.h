@@ -17,6 +17,7 @@ class FlatPpoTracker {
 public:
     enum class Mode { FlatMpc, FootTrackingMpc, PureGait, SmoothGait, LocalGait, HybridGait };
     static constexpr double kHybridLateralSpeedLimit = 0.12;
+    static constexpr double kStandardTrotPlanarSpeedLimit = 0.20;
     explicit FlatPpoTracker(CtrlInterfaces& interfaces, Mode mode, const std::string& model_name = {});
     ~FlatPpoTracker();
     static Eigen::Vector3d boundCommand(const Eigen::Vector3d& command);
@@ -29,8 +30,9 @@ public:
     bool usesSlowWalk() const;
     bool acceptsMixedWalkCommand() const;
     bool usesOneSecondWalk() const;
-    bool usesGentleStopWalk() const;
-    const std::array<int, 4>& slowWalkPreviewContacts() const;
+    bool usesStandardTrot() const;
+    bool usesImmediateKeyRelease() const;
+    const std::array<int, 4>& plannedContactPreview() const;
     double hybridLateralSpeedLimit() const;
     void reset();
     // A false return leaves all motor interfaces untouched. The enclosing FSM

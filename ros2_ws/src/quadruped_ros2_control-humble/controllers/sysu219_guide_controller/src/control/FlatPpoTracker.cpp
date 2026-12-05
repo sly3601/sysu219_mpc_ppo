@@ -6,6 +6,7 @@
 #include "sysu219_guide_controller/control/LocalGaitReference.h"
 #include "sysu219_guide_controller/control/SlowWalkObservationHistory.h"
 #include "sysu219_guide_controller/control/SlowWalkReference.h"
+#include "sysu219_guide_controller/control/StandardTrotReference.h"
 #include "sysu219_guide_controller/gait/WaveGenerator.h"
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <Eigen/Geometry>
@@ -73,6 +74,8 @@ constexpr char kLowFrictionWtwContract[] = "f4630a189d7202399967f976845ae1b9a3d4
 constexpr char kGentleStopWalkId[] = "sysu219.pure_hybrid_gait76.inekf_low_speed_walk.v1";
 constexpr char kGentleStopWalkContract[] = "04837b7ad39a9907c8a1a3bd23b6938523c649720065aaf31653984664e16a28";
 constexpr char kGentleStopCosineContract[] = "98cd087f121537c2f69270ea8228c622cca6e246e7a213e14e172afcb11a5ffe";
+constexpr char kStandardTrotId[] = "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v1";
+constexpr char kStandardTrotContract[] = "010739c786224e8c8a8b699a4280f4c3b9f94456fda20ee8fe125c1682f98a3b";
 constexpr char kHybridFilteredOdometryId[] = "sysu219.pure_hybrid_gait75.filtered_odom.v1";
 constexpr char kHybridFilteredOdometryContract[] = "40935967948bccd657c3cbdee7e6d9980e0d7d62d90ebadcdf581ac8dafce298";
 constexpr char kHybridXYHoldId[] = "sysu219.pure_hybrid_gait75.xy_hold.v1";
@@ -429,6 +432,7 @@ struct FlatPpoTracker::Impl {
     LocalGaitReference localReference;
     sysu219_guide_controller::SlowWalkReference slowWalkReference;
     sysu219_guide_controller::GentleStopWalkReference gentleStopReference;
+    sysu219_guide_controller::StandardTrotReference standardTrotReference;
     sysu219_guide_controller::SlowWalkObservationHistory actorHistory;
     std::array<float, kHybridFixedstandCycleMotionWidth> obs{};
     std::array<float, 12> raw{};
@@ -445,6 +449,7 @@ struct FlatPpoTracker::Impl {
     bool slow_walk = false, history_slow_walk = false, omni_wtw = false;
     bool low_friction_wtw = false;
     bool gentle_stop_walk = false;
+    bool standard_trot = false;
     bool walk_heading_latched = false, history_comparison_valid = false;
     double walk_heading = 0., walk_requested_vx = 0.;
     std::array<float, 2> history_velocity{};
@@ -507,7 +512,8 @@ struct FlatPpoTracker::Impl {
         low_friction_wtw = key3 && contract == kLowFrictionWtwId;
         omni_wtw = key3 && (contract == kOmniWtwId || low_friction_wtw);
         gentle_stop_walk = key3 && contract == kGentleStopWalkId;
-        slow_walk = mode == Mode::HybridGait && (baseline_walk_file || history_walk_file || acceptsMixedWalkCommand());
+        standard_trot = key3 && contract == kStandardTrotId;
+        slow_walk = mode == Mode::HybridGait && (baseline_walk_file || history_walk_file || omni_wtw || gentle_stop_walk);
         history_slow_walk = slow_walk && history_walk_file;
         Ort::AllocatorWithDefaultOptions allocator;
         if (std::string(session->GetInputNameAllocated(0, allocator).get()) != actorInputName() ||
@@ -515,7 +521,7 @@ struct FlatPpoTracker::Impl {
             throw std::runtime_error("Wrong actor tensor names");
         hybrid_velocity = mode == Mode::HybridGait && contract == kHybridVelocityGaitId;
         hybrid_fixedstand_cycle_motion = mode == Mode::HybridGait && contract == kHybridFixedstandCycleMotionId;
-        hybrid_fixedstand_pitch = (slow_walk && !omni_wtw) || hybrid_fixedstand_cycle_motion ||
+        hybrid_fixedstand_pitch = standard_trot || (slow_walk && !omni_wtw) || hybrid_fixedstand_cycle_motion ||
             (mode == Mode::HybridGait && contract == kHybridFixedstandPitchId);
         hybrid_velocity_only = hybrid_fixedstand_pitch || (mode == Mode::HybridGait && contract == kHybridVelocityOnlyId);
         hybrid_xy_hold = mode == Mode::HybridGait && contract == kHybridXYHoldId;
@@ -525,6 +531,10 @@ struct FlatPpoTracker::Impl {
             policy.id = low_friction_wtw ? kLowFrictionWtwId : kOmniWtwId;
             policy.fingerprint = low_friction_wtw ? kLowFrictionWtwContract : kOmniWtwContract;
             policy.width = 0;  // The history tensor has its own shape and storage.
+        } else if (standard_trot) {
+            policy.id = kStandardTrotId;
+            policy.fingerprint = kStandardTrotContract;
+            policy.width = kSlowWalkWidth;
         } else if (gentle_stop_walk) {
             const bool continuous_cosine = fingerprint == kGentleStopCosineContract;
             policy.id = kGentleStopWalkId;
@@ -622,7 +632,7 @@ struct FlatPpoTracker::Impl {
     }
 
     const char* actorInputName() const { return omni_wtw ? "history" : "obs"; }
-    bool acceptsMixedWalkCommand() const { return omni_wtw || gentle_stop_walk; }
+    bool acceptsMixedWalkCommand() const { return omni_wtw || gentle_stop_walk || standard_trot; }
     bool usesOneSecondWalk() const { return low_friction_wtw || gentle_stop_walk; }
 
     void infer() {
@@ -632,6 +642,7 @@ struct FlatPpoTracker::Impl {
     }
 
     double lateralSpeedLimit() const {
+        if (standard_trot) return kStandardTrotPlanarSpeedLimit;
         if (acceptsMixedWalkCommand()) return 0.25;
         if (slow_walk) return 0.;
         if (hybrid_fixedstand_pitch) return kFixedstandStandingSpeed;
@@ -738,13 +749,20 @@ struct FlatPpoTracker::Impl {
         Eigen::Quaterniond rot(checked(imu[0]->get_value()), checked(imu[1]->get_value()),
                                checked(imu[2]->get_value()), checked(imu[3]->get_value()));
         if (!std::isfinite(rot.norm()) || rot.norm() < 1.e-6) throw std::runtime_error("Invalid IMU orientation");
-        const Eigen::Vector3d gravity = rot.normalized().conjugate() * Eigen::Vector3d(0., 0., -1.);
+        const auto attitude = rot.normalized();
+        const Eigen::Vector3d gravity = attitude.conjugate() * Eigen::Vector3d(0., 0., -1.);
         const Eigen::Vector3d gyro(checked(imu[4]->get_value()), checked(imu[5]->get_value()),
                                    checked(imu[6]->get_value()));
         const double lateralLimit = lateralSpeedLimit();
         const bool lateralCommand = hybrid && lateralLimit > 0.0 && cmd.y() != 0.0;
         Eigen::Vector3d bounded = FlatPpoTracker::boundCommand(cmd);
-        if (acceptsMixedWalkCommand()) {
+        if (standard_trot) {
+            bounded = cmd;
+            const double planarSpeed = std::hypot(cmd.x(), cmd.y());
+            if (planarSpeed > kStandardTrotPlanarSpeedLimit)
+                bounded.head<2>() *= kStandardTrotPlanarSpeedLimit / planarSpeed;
+            bounded.z() = std::clamp(cmd.z(), -0.3, 0.3);
+        } else if (acceptsMixedWalkCommand()) {
             bounded << std::clamp(cmd.x(), -0.3, 0.3), std::clamp(cmd.y(), -lateralLimit, lateralLimit),
                        std::clamp(cmd.z(), -0.3, 0.3);
         } else if (slow_walk) {
@@ -814,13 +832,17 @@ struct FlatPpoTracker::Impl {
             const auto next = hybrid->wave.sampleSynchronizedTrot(hybrid->elapsed_ns + kPolicyPeriodNs);
             const double interval = started
                 ? (hybrid->elapsed_ns - previousHybridPolicyNs) * kSecondsPerNanosecond : kPeriod;
-            if (gentle_stop_walk) {
+            if (standard_trot || gentle_stop_walk) {
                 const auto policy_ns = (hybrid->elapsed_ns / kPolicyPeriodNs) * kPolicyPeriodNs;
-                const auto reference = gentleStopReference.step(bounded, hybrid->wave, policy_ns);
+                const auto reference = standard_trot
+                    ? standardTrotReference.step(bounded, hybrid->wave, policy_ns)
+                    : gentleStopReference.step(bounded, hybrid->wave, policy_ns);
                 std::copy(reference.begin(), reference.end(), obs.begin() + kProprioceptionWidth);
-                bounded = gentleStopReference.command();
-                for (std::size_t axis = 0; axis < 3; ++axis)
-                    obs[feedbackOffset + 6 + axis] = static_cast<float>(bounded[axis]);
+                if (gentle_stop_walk) {
+                    bounded = gentleStopReference.command();
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                        obs[feedbackOffset + 6 + axis] = static_cast<float>(bounded[axis]);
+                }
             }
             if (!hybrid_velocity_only || forwardHold) {
                 if (!started) {
@@ -884,7 +906,9 @@ struct FlatPpoTracker::Impl {
                             hybridFilteredVelocity[i] += kHybridVelocityOnlyAlpha * (measured[i] - hybridFilteredVelocity[i]);
                     }
                     std::copy(hybridFilteredVelocity.begin(), hybridFilteredVelocity.end(), obs.begin() + kLocalGaitWidth);
-                    if (gentle_stop_walk) {
+                    if (standard_trot) {
+                        obs[kHybridVelocityOnlyWidth] = 0.f;
+                    } else if (gentle_stop_walk) {
                         obs[kHybridVelocityOnlyWidth] = static_cast<float>(-3.4 * kRadiansPerDegree);
                     } else if (hybrid_fixedstand_pitch) {
                         const bool standing = isFixedstandStandingCommand(bounded);
@@ -894,7 +918,19 @@ struct FlatPpoTracker::Impl {
                         fixedstandPitchTarget += std::clamp(desiredPitch - fixedstandPitchTarget, -maxStep, maxStep);
                         obs[kHybridVelocityOnlyWidth] = static_cast<float>(fixedstandPitchTarget);
                     }
-                    if (slow_walk) {
+                    if (standard_trot) {
+                        const Eigen::Vector3d forward = attitude * Eigen::Vector3d::UnitX();
+                        const double imuYaw = std::atan2(forward.y(), forward.x());
+                        if (started) {
+                            if (!walk_heading_latched) {
+                                walk_heading = imuYaw;
+                                walk_heading_latched = true;
+                            }
+                            walk_heading = std::remainder(walk_heading + kPeriod * bounded.z(), kTwoPi);
+                        }
+                        obs[kHybridFixedstandPitchWidth] = walk_heading_latched
+                            ? static_cast<float>(std::remainder(walk_heading - imuYaw, kTwoPi)) : 0.f;
+                    } else if (slow_walk) {
                         if (started && !walk_heading_latched) {
                             walk_heading = hybrid->yaw;
                             walk_heading_latched = true;
@@ -933,7 +969,7 @@ struct FlatPpoTracker::Impl {
                     std::copy(measured.begin(), measured.end(), obs.begin() + kHybridPositionWidth);
                 }
             }
-            if (!gentle_stop_walk) {
+            if (!gentle_stop_walk && !standard_trot) {
                 const auto reference = slow_walk
                     ? slowWalkReference.step(bounded, hybrid->wave, hybrid->elapsed_ns, interval)
                     : localReference.stepSynchronized(bounded, current.cycle, next.contact, next.phase,
@@ -1045,10 +1081,12 @@ bool FlatPpoTracker::usesEqualHybridPhases() const { return impl_ && impl_->equa
 bool FlatPpoTracker::usesSlowWalk() const { return impl_ && impl_->slow_walk; }
 bool FlatPpoTracker::acceptsMixedWalkCommand() const { return impl_ && impl_->acceptsMixedWalkCommand(); }
 bool FlatPpoTracker::usesOneSecondWalk() const { return impl_ && impl_->usesOneSecondWalk(); }
-bool FlatPpoTracker::usesGentleStopWalk() const { return impl_ && impl_->gentle_stop_walk; }
-const std::array<int, 4>& FlatPpoTracker::slowWalkPreviewContacts() const {
-    return usesGentleStopWalk() ? impl_->gentleStopReference.previewContacts()
-                                : impl_->slowWalkReference.previewContacts();
+bool FlatPpoTracker::usesStandardTrot() const { return impl_ && impl_->standard_trot; }
+bool FlatPpoTracker::usesImmediateKeyRelease() const { return impl_ && (impl_->gentle_stop_walk || impl_->standard_trot); }
+const std::array<int, 4>& FlatPpoTracker::plannedContactPreview() const {
+    if (impl_->standard_trot) return impl_->standardTrotReference.previewContacts();
+    return impl_->gentle_stop_walk ? impl_->gentleStopReference.previewContacts()
+                                   : impl_->slowWalkReference.previewContacts();
 }
 double FlatPpoTracker::hybridLateralSpeedLimit() const { return ready() ? impl_->lateralSpeedLimit() : 0.; }
 
@@ -1064,6 +1102,7 @@ void FlatPpoTracker::reset() {
     impl_->localReference.reset();
     impl_->slowWalkReference.reset();
     impl_->gentleStopReference.reset();
+    impl_->standardTrotReference.reset();
     impl_->actorHistory.reset();
     impl_->walk_heading_latched = false;
     impl_->history_comparison_valid = false;

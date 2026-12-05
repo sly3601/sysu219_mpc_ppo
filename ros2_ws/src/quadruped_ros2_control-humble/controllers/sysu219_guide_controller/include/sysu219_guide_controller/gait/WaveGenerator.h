@@ -39,6 +39,7 @@ public:
     WaveGenerator(double period, double st_ratio, const Vec4 &bias);
     static std::shared_ptr<WaveGenerator> makeSlowWalk();
     static std::shared_ptr<WaveGenerator> makeLowFrictionWalk();
+    static std::shared_ptr<WaveGenerator> makeDiagonalTrot();
 
     ~WaveGenerator() = default;
 
