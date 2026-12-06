@@ -58,7 +58,7 @@ struct Leg {
         valid = true;
     }
 
-    double forceMagnitude(const Eigen::Vector3d& gravity_in_base) {
+    double verticalForce(const Eigen::Vector3d& gravity_in_base) {
         if (!valid || jacobian_solver.JntToJac(position, jacobian) < 0) return kUnavailable;
         const Eigen::Matrix3d jt = jacobian.data.topRows<3>().transpose();
         if (!jt.allFinite()) return kUnavailable;
@@ -78,7 +78,8 @@ struct Leg {
         }
         // Static balance: gravity demand = measured actuator torque + J^T ground force.
         const Eigen::Vector3d force = decomposition.solve(rhs);
-        return force.allFinite() ? force.stableNorm() : kUnavailable;
+        // Project onto world up expressed in the base frame.
+        return force.allFinite() ? -force.dot(gravity_in_base) / kGravity : kUnavailable;
     }
 
     KDL::Chain chain;
@@ -147,7 +148,7 @@ public:
 
         const Eigen::Vector3d gravity_in_base = imu_to_base_ * gravity_in_imu_;
         for (std::size_t leg = 0; leg < legs_.size(); ++leg)
-            result[leg] = legs_[leg]->forceMagnitude(gravity_in_base);
+            result[leg] = legs_[leg]->verticalForce(gravity_in_base);
         return result;
     }
 

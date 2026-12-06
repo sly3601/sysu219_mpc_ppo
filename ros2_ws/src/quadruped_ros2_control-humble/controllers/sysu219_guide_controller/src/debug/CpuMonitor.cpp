@@ -304,13 +304,14 @@ void drawText(XftDraw* draw, const XftColor& color, XftFont* font,
 
 void drawFootLoads(Display* display, Window window, GC gc, XftDraw* draw, XftFont* font,
                    const XftColor& ink, const XftColor& muted, const XftColor& track,
-                   const ForcePalette& palette, const std::array<double, 4>& loads) {
+                   const XftColor& downward, const ForcePalette& palette,
+                   const std::array<double, 4>& loads) {
   XClearArea(display, window, 0, kForceTop, kWidth, kHeight - kForceTop, False);
   XSetForeground(display, gc, track.pixel);
   XDrawLine(display, window, gc, 12, kForceTop + 1, kWidth - 12, kForceTop + 1);
-  drawText(draw, ink, font, 12, 93, "足底力估算（N）");
+  drawText(draw, ink, font, 12, 93, "竖直力 Fz（N）");
   char scale[32];
-  std::snprintf(scale, sizeof(scale), "满格 %.0f", kForceFullScale);
+  std::snprintf(scale, sizeof(scale), "满格 ±%.0f", kForceFullScale);
   drawText(draw, muted, font, kWidth - 12, 93, scale, true);
 
   // Simplified top view with the nose up. The pads and the four bars share a scale.
@@ -333,9 +334,9 @@ void drawFootLoads(Display* display, Window window, GC gc, XftDraw* draw, XftFon
   for (std::size_t row = 0; row < indices.size(); ++row) {
     const auto value = loads[indices[row]];
     const bool valid = std::isfinite(value);
-    const double ratio = valid ? std::clamp(value / kForceFullScale, 0.0, 1.0) : 0.0;
+    const double ratio = valid ? std::min(std::abs(value) / kForceFullScale, 1.0) : 0.0;
     const auto color_index = static_cast<std::size_t>(std::lround(ratio * (palette.size() - 1)));
-    const auto& color = valid ? palette[color_index] : track;
+    const auto& color = !valid ? track : (value < 0.0 ? downward : palette[color_index]);
     const int bar_y = 109 + 19 * static_cast<int>(row);
     XSetForeground(display, gc, track.pixel);
     XFillRectangle(display, window, gc, bar_x, bar_y, bar_width, bar_height);
@@ -349,7 +350,8 @@ void drawFootLoads(Display* display, Window window, GC gc, XftDraw* draw, XftFon
     char reading[32];
     if (!valid) std::snprintf(reading, sizeof(reading), "—");
     else if (value >= 10000.0) std::snprintf(reading, sizeof(reading), "≥10k");
-    else std::snprintf(reading, sizeof(reading), "%.0f", std::max(0.0, value));
+    else if (value <= -10000.0) std::snprintf(reading, sizeof(reading), "≤−10k");
+    else std::snprintf(reading, sizeof(reading), "%ld", std::lround(value));
     drawText(draw, valid ? ink : muted, font, kWidth - 12, bar_y + 9, reading, true);
   }
 }
@@ -483,7 +485,8 @@ int runWindow(const std::string& workspace, int launch_pid) {
       }
     }
     if (repaint_force) {
-      drawFootLoads(display, window, gc, draw, font, ink, colors.back(), track, force_palette, loads);
+      drawFootLoads(display, window, gc, draw, font, ink, colors.back(), track, colors[1],
+                    force_palette, loads);
     }
     if (repaint_cpu || repaint_force) {
       XFlush(display);

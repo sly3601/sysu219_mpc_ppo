@@ -11,7 +11,7 @@ public:
     explicit FootLoadMonitor(const std::string& base_frame);
     ~FootLoadMonitor();
 
-    // Quasi-static force magnitude in N, ordered FR / FL / RR / RL. NaN is unavailable.
+    // Quasi-static world Fz in N, positive upward, ordered FR / FL / RR / RL. NaN is unavailable.
     std::array<double, 4> sample();
 
 private:
