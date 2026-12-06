@@ -357,6 +357,7 @@ ContactShadowInEKF::~ContactShadowInEKF() = default;
 void ContactShadowInEKF::setRobotDescription(const std::string& xml) { impl_->filter.setRobotDescription(xml); }
 void ContactShadowInEKF::startSession(const CtrlInterfaces& io) { impl_->filter.startSession(io); }
 void ContactShadowInEKF::stopSession() noexcept { impl_->filter.stopSession(); }
+void ContactShadowInEKF::restartAfterSuspension() noexcept { impl_->filter.restartAfterSuspension(); }
 void ContactShadowInEKF::submit(const rclcpp::Time& time, const rclcpp::Duration& period,
     const CtrlInterfaces& io, const WaveGenerator& wave, const Estimator& reference,
     bool fixed_stance_prior, bool reference_ready) noexcept {

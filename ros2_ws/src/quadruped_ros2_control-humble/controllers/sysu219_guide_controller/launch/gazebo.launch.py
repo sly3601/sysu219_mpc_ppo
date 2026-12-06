@@ -1,8 +1,11 @@
 import hashlib
 import json
+import math
 import os
 import runpy
+import subprocess
 import sysconfig
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -19,7 +22,7 @@ from launch.actions import (
     RegisterEventHandler,
     SetEnvironmentVariable,
 )
-from launch.event_handlers import OnProcessExit
+from launch.event_handlers import OnProcessExit, OnShutdown
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
@@ -93,6 +96,30 @@ def require_hybrid_policy(model):
         raise RuntimeError(f'结合版 PPO 策略与导出清单不匹配：{model}')
 
 
+def write_suspended_model(description, directory):
+    # Keep the original URDF for robot_state_publisher and gazebo_ros2_control.
+    # Only the model submitted to the factory gets a world-to-body ball joint.
+    urdf = directory / 'robot.urdf'
+    urdf.write_text(description, encoding='utf-8')
+    conversion = subprocess.run(
+        ['gz', 'sdf', '-p', str(urdf)], capture_output=True, text=True, timeout=15,
+    )
+    if conversion.returncode != 0 or not conversion.stdout.strip():
+        raise RuntimeError(f'吊装模型的 SDF 转换失败：{conversion.stderr.strip()}')
+    sdf = ET.fromstring(conversion.stdout)
+    model = sdf.find('./model')
+    if model is None or model.find("./link[@name='base']") is None:
+        raise RuntimeError('吊装模型未找到 Gazebo 合并后的 base link')
+    joint = ET.SubElement(model, 'joint', name='suspension_point', type='ball')
+    ET.SubElement(joint, 'parent').text = 'world'
+    ET.SubElement(joint, 'child').text = 'base'
+    # SDF joint pose defaults to the child's frame. The point is above the trunk.
+    ET.SubElement(joint, 'pose').text = '0 0 0.14 0 0 0'
+    path = directory / 'suspended_sysu219.sdf'
+    ET.ElementTree(sdf).write(path, encoding='utf-8', xml_declaration=True)
+    return path
+
+
 def launch_setup(context, *args, **kwargs):
     package_description = context.launch_configurations['pkg_description']
     init_height = context.launch_configurations['height']
@@ -121,6 +148,9 @@ def launch_setup(context, *args, **kwargs):
     missing = optional_sensor_publishers(root, plugin_dirs)
 
     policy = context.launch_configurations['policy']
+    suspended = context.launch_configurations['suspended_stance_test'] == 'true'
+    if suspended and policy != 'hybrid':
+        raise RuntimeError('吊装测试需要 policy:=hybrid')
     guide_policy_args = []
     if policy in ('pure', 'smooth', 'local', 'hybrid', 'tracking', 'stand', 'slow_walk', 'history_slow_walk'):
         model, overlay = {
@@ -170,6 +200,24 @@ def launch_setup(context, *args, **kwargs):
         ET.SubElement(ros, 'namespace').text = '/gazebo'
         diagnostics_status = '[PHYSICS_DEBUG] plugin available; enabled by Csv_DebugMode'
     robot_description = ET.tostring(root, encoding='unicode')
+    spawn_source = ['-topic', 'robot_description']
+    spawn_pitch = '0.0'
+    suspended_cleanup = []
+    if suspended:
+        temporary_model = tempfile.TemporaryDirectory(prefix='sysu219-suspension-')
+        directory = Path(temporary_model.name)
+        spawn_source = ['-file', str(write_suspended_model(robot_description, directory))]
+        init_height = str(max(1.10, float(init_height)))
+        spawn_pitch = str(math.radians(3.4))  # ROS/Gazebo +Y rotation is nose down.
+        arm_params = directory / 'suspended_stance.yaml'
+        arm_params.write_text(
+            'sysu219_guide_controller:\n  ros__parameters:\n    suspended_stance_test_enabled: true\n',
+            encoding='utf-8',
+        )
+        guide_policy_args.extend(['--param-file', str(arm_params)])
+        suspended_cleanup.append(RegisterEventHandler(OnShutdown(on_shutdown=[
+            OpaqueFunction(function=lambda _: temporary_model.cleanup()),
+        ])))
 
     rviz_config_file = os.path.join(
         get_package_share_directory(package_description),
@@ -198,14 +246,14 @@ def launch_setup(context, *args, **kwargs):
         executable='spawn_entity.py',
         output='screen',
         arguments=[
-            '-topic', 'robot_description',
+            *spawn_source,
             '-entity', 'sysu219',
             '-reference_frame', 'world',
             '-x', '0.0',
             '-y', '0.0',
             '-z', init_height,
             '-R', '0.0',
-            '-P', '0.0',
+            '-P', spawn_pitch,
             '-Y', '0.0',
         ],
     )
@@ -281,10 +329,12 @@ def launch_setup(context, *args, **kwargs):
         return [LogInfo(msg=f'Gazebo 启动复位失败（退出码 {event.returncode}），请查看复位服务输出。')]
 
     return [
+        *suspended_cleanup,
         *([LogInfo(msg='跳过未安装的附加 Gazebo 话题发布器：' + ', '.join(missing)
                        + '。原生 IMU 传感器和 ROS2 Control 接口仍启用。')] if missing else []),
         LogInfo(msg=diagnostics_status),
-        LogInfo(msg=f'Gazebo 生成位置：world，x=0，y=0，z={init_height}，姿态角均为 0。'),
+        LogInfo(msg=(f'Gazebo 单点悬挂测试：机身生成高度 {init_height} m，站稳后按 0。' if suspended
+                     else f'Gazebo 生成位置：world，x=0，y=0，z={init_height}，姿态角均为 0。')),
         SetEnvironmentVariable(
             'AMENT_PREFIX_PATH',
             prepend_env_value('AMENT_PREFIX_PATH', leg_pd_prefix),
@@ -351,10 +401,8 @@ def launch_setup(context, *args, **kwargs):
         RegisterEventHandler(
             event_handler=OnProcessExit(
                 target_action=sysu219_guide_controller,
-                on_exit=on_success(
-                    LogInfo(msg='Gazebo 控制器已启动，执行一次模型位姿复位。'),
-                    reset_model_poses,
-                ),
+                on_exit=on_success(LogInfo(msg='吊装控制器已启动。')) if suspended else on_success(
+                    LogInfo(msg='Gazebo 控制器已启动，执行一次模型位姿复位。'), reset_model_poses),
             )
         ),
 
@@ -389,6 +437,10 @@ def generate_launch_description():
                 choices=['pure', 'smooth', 'local', 'hybrid', 'stand', 'flat', 'tracking', 'slow_walk', 'history_slow_walk'],
                 description='SYSU219 gait PPO, hybrid PPO with InEKF, standing check or MPC-backed PPO'),
             height,
+            DeclareLaunchArgument(
+                'suspended_stance_test', default_value='false', choices=['true', 'false'],
+                description='Suspend SYSU219 from a single point and enable the fixed-stand test',
+            ),
             *cpu_monitor_actions(),
             DeclareLaunchArgument(
                 'com_history_seconds', default_value='10.0',

@@ -4,6 +4,7 @@
 
 #include "sysu219_guide_controller/Sysu219GuideController.h"
 #include "COM_identification/StateComIdentification.h"
+#include "sysu219_guide_controller/FSM/StateSuspendedStance.h"
 #include "sysu219_guide_controller/control/ShadowInEKF.hpp"
 #ifdef SYSU219_ENABLE_CONTACT_SHADOW
 #include "sysu219_guide_controller/control/ContactShadowInEKF.hpp"
@@ -87,6 +88,13 @@ namespace sysu219_guide_controller
     bool Sysu219GuideController::updateEstimatedState(const rclcpp::Time& time, const rclcpp::Duration& period)
     {
         ctrl_component_.robot_model_->update();
+        if (state_list_.suspendedStance && current_state_ == state_list_.suspendedStance) {
+            // Feet are suspended. Do not feed a false four-foot stance to either odometry backend.
+            // The state transition starts a fresh odometry session on return.
+            ctrl_component_.contact_observation_ready = false;
+            last_odometry_ready_ = false;
+            return false;
+        }
         if ((hybrid_gait_ppo_ || !pure_gait_ppo_) && current_state_ == state_list_.trotting)
             state_list_.trotting->updateSynchronizedGaitClock(time, period);
         else
@@ -247,6 +255,11 @@ namespace sysu219_guide_controller
             return controller_interface::return_type::OK;
 
         const bool odometry_ready = local_gait_ppo_ || updateEstimatedState(time, period);
+        const bool can_enter_suspension = state_list_.suspendedStance &&
+            current_state_ == state_list_.fixedStand && state_list_.fixedStand->readyForSuspendedTest();
+        if (state_list_.suspendedStance)
+            state_list_.suspendedStance->acceptZeroKey(mode_ == FSMMode::NORMAL &&
+                (can_enter_suspension || current_state_ == state_list_.suspendedStance));
 
         // 2026.04.28关键修改：把状态机的更新放在最后，否则会漏掉一拍新状态
         if (mode_ == FSMMode::NORMAL)
@@ -258,6 +271,11 @@ namespace sysu219_guide_controller
             if (state_list_.comIdentification && state_list_.comIdentification->consumeEntryRequest(
                     current_state_ == state_list_.fixedStand))
                 next_state_name_ = FSMStateName::COMIDENTIFICATION;
+
+            if (can_enter_suspension && state_list_.suspendedStance->consumeZeroKey() &&
+                next_state_name_ == FSMStateName::FIXEDSTAND && ctrl_interfaces_.control_inputs_.command == 0 &&
+                state_list_.suspendedStance->prepareEntry(state_list_.fixedStand->targetPosition()))
+                next_state_name_ = FSMStateName::SUSPENDEDSTANCE;
 
             if (hybrid_gait_ppo_ && next_state_name_ == FSMStateName::TROTTING &&
                 current_state_ != state_list_.trotting) {
@@ -301,6 +319,12 @@ namespace sysu219_guide_controller
         }
         else if (mode_ == FSMMode::CHANGE)
         {
+            if (state_list_.suspendedStance && next_state_ == state_list_.suspendedStance &&
+                ctrl_interfaces_.control_inputs_.command == 1) {
+                next_state_ = state_list_.passive;
+                next_state_name_ = FSMStateName::PASSIVE;
+                next_state_->previous_state_name = current_state_->state_name;
+            }
             const bool reject_odometry = !odometry_ready && (next_state_ == state_list_.trotting ||
                 next_state_ == state_list_.balanceTest);
             if (reject_odometry) {
@@ -367,11 +391,18 @@ namespace sysu219_guide_controller
             {
                 RCLCPP_INFO(get_node()->get_logger(), "Switched from %s to %s",
                             current_state_->state_name_string.c_str(), next_state_->state_name_string.c_str());
+                const bool leaving_suspension = current_state_ == state_list_.suspendedStance;
                 current_state_->exit();
                 current_state_ = next_state_;
                 if (current_state_ == state_list_.comIdentification)
                     state_list_.comIdentification->setReturnTarget(state_list_.fixedStand->targetPosition());
                 current_state_->enter();
+                if (leaving_suspension) {
+                    if (shadow_inekf_) shadow_inekf_->restartAfterSuspension();
+#ifdef SYSU219_ENABLE_CONTACT_SHADOW
+                    if (contact_shadow_inekf_) contact_shadow_inekf_->restartAfterSuspension();
+#endif
+                }
             }
             mode_ = FSMMode::NORMAL;
         }
@@ -443,6 +474,7 @@ namespace sysu219_guide_controller
             imu_name_ = auto_declare<std::string>("imu_name", imu_name_);
             base_name_ = auto_declare<std::string>("base_name", base_name_);
             auto_declare<bool>("gazebo_com_visualization", false);
+            auto_declare<bool>("suspended_stance_test_enabled", false);
             auto_declare<bool>("shadow_inekf_enabled", true);
 #ifdef SYSU219_ENABLE_CONTACT_SHADOW
             auto_declare<std::string>("odometry_source", "inekf");
@@ -817,6 +849,9 @@ namespace sysu219_guide_controller
         state_list_.fixedDown = std::make_shared<StateFixedDown>(ctrl_interfaces_, down_pos_, stand_kp_, stand_kd_);
         state_list_.fixedStand = std::make_shared<StateFixedStand>(
             ctrl_interfaces_, stand_pos_, stand_kp_, stand_kd_, hybrid_gait_ppo_);
+        if (hybrid_gait_ppo_)
+            state_list_.suspendedStance = std::make_shared<StateSuspendedStance>(
+                ctrl_interfaces_, ctrl_component_, joint_names_);
         if (!gazebo_stand_only_) {
             state_list_.trotting = std::make_shared<StateTrotting>(
                 ctrl_interfaces_, ctrl_component_, pure_gait_ppo_, smooth_gait_ppo_, local_gait_ppo_, hybrid_gait_ppo_,
@@ -872,7 +907,8 @@ namespace sysu219_guide_controller
         if (contact_shadow_inekf_) contact_shadow_inekf_->stopSession();
 #endif
         if (current_state_ && (current_state_ == state_list_.legIdentification ||
-            current_state_ == state_list_.comIdentification || current_state_ == state_list_.trotting))
+            current_state_ == state_list_.comIdentification || current_state_ == state_list_.trotting ||
+            current_state_ == state_list_.suspendedStance))
             current_state_->exit();
         current_state_.reset();
         next_state_.reset();
@@ -931,6 +967,8 @@ namespace sysu219_guide_controller
             return state_list_.fixedDown;
         case FSMStateName::FIXEDSTAND:
             return state_list_.fixedStand;
+        case FSMStateName::SUSPENDEDSTANCE:
+            return state_list_.suspendedStance;
         case FSMStateName::FREESTAND:
             return state_list_.freeStand;
         case FSMStateName::TROTTING:

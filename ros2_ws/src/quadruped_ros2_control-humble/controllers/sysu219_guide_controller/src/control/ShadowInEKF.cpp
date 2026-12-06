@@ -229,6 +229,16 @@ public:
 
     void stopSession() noexcept { accepting_.store(false, std::memory_order_release); }
 
+    void restartAfterSuspension() noexcept {
+        // The suspension test intentionally skips submit/select. Start a fresh session on return
+        // so this deliberate gap does not trip the guard. Never clear a pre-existing guard fault.
+        const auto session = session_.load(std::memory_order_relaxed);
+        if (accepting_.load(std::memory_order_acquire) && !guardFaulted(session)) {
+            control_ready_.store(false, std::memory_order_release);
+            session_.fetch_add(1, std::memory_order_release);
+        }
+    }
+
     // 唯一实时入口：不分配内存、不加互斥锁、不发布消息、不执行滤波矩阵运算。
     void submit(const rclcpp::Time& time, const rclcpp::Duration& period,
                 const CtrlInterfaces& io, const WaveGenerator& wave, const Estimator& reference,
@@ -1554,6 +1564,7 @@ ShadowInEKF::~ShadowInEKF() = default;
 void ShadowInEKF::setRobotDescription(const std::string& xml) { impl_->setRobotDescription(xml); }
 void ShadowInEKF::startSession(const CtrlInterfaces& io) { impl_->startSession(io); }
 void ShadowInEKF::stopSession() noexcept { impl_->stopSession(); }
+void ShadowInEKF::restartAfterSuspension() noexcept { impl_->restartAfterSuspension(); }
 void ShadowInEKF::submit(const rclcpp::Time& time, const rclcpp::Duration& period,
                          const CtrlInterfaces& io, const WaveGenerator& wave, const Estimator& reference,
                          bool fixed_stance_prior, bool reference_ready) noexcept {

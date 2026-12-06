@@ -20,6 +20,7 @@ public:
     std::array<double, 12> targetPosition() const;
     FSMStateName checkChange() override;
     int requestedPolicyKey() const { return requested_policy_key_; }
+    bool readyForSuspendedTest() const { return hybrid_policy_slots_ && percent_ >= 1.5; }
 
 private:
     const bool hybrid_policy_slots_;

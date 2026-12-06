@@ -59,6 +59,7 @@ add_library(${PROJECT_NAME} SHARED
         src/COM_identification/ComRecorder.cpp
 
         src/FSM/StateFixedStand.cpp
+        src/FSM/StateSuspendedStance.cpp
         src/FSM/StateSwingTest.cpp
         src/FSM/StateFreeStand.cpp
         src/FSM/StateBalanceTest.cpp

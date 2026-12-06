@@ -78,6 +78,25 @@ ros2 launch sysu219_guide_controller robot_hardware.launch.py policy:=hybrid rvi
 ros2 launch sysu219_guide_controller gazebo.launch.py policy:=hybrid
 ```
 
+## 单点吊装姿态测试
+
+Gazebo 使用同一个控制器。下面的启动方式把机身挂在顶部的单个球铰上，机身可绕挂点摆动，足底留出离地间隙。
+
+```bash
+ros2 launch sysu219_guide_controller gazebo.launch.py policy:=hybrid suspended_stance_test:=true
+```
+
+真机沿用上面的启动命令。可靠吊起机身、确认四足离地后，在已加载工作区的终端启用测试。
+
+```bash
+ros2 param set /sysu219_guide_controller suspended_stance_test_enabled true
+```
+
+- 到 FIXEDSTAND 后，等关节到位，再按 `0`。对齐测试名义站姿后，用约 3 秒抬起右前和左后，抬高 7 cm 后保持。测试中再按一次 `0`，两脚先降回支撑参考位，随后抬另一组。其他状态会丢弃 `0`，踏步指令照常执行。
+- 每按一次 `W/S`，四足名义支撑点共同前移或后移 3 mm，总偏移限在 ±40 mm。测试参考为低头 3.4°、横滚 0°，高度取自进入时的 FIXEDSTAND 几何。机身的实际角度与高度由吊点和负载决定。
+- 按 `Q` 将关节反馈和目标、足端坐标、IMU 和参考姿态写入当前 ROS 2 工作区的 `log/suspended_stance/pose_*.json`。终端会显示完整路径。
+- 按 `2` 缓慢放腿并退出。吊装期间暂停向 InEKF 提交数据，返回 FIXEDSTAND 后重新初始化。真机落地站稳且里程计就绪后可按 `3`，也可按 `8` 趴下。
+
 ## 对角步态与四拍慢走
 
 当前 `policy:=hybrid` 的 `3` 号使用 Windows 第 2100 轮低头续训模型。它沿用 InEKF 对角步态，右前＋左后与左前＋右后两组交替，周期 0.650 秒，每腿支撑和摆动各 0.325 秒。`4` 号是第 400 轮 InEKF 对照，四拍周期 1.50 秒，支撑 1.175 秒，摆动 0.325 秒。站稳后再选策略，按 `2` 返回固定站姿。

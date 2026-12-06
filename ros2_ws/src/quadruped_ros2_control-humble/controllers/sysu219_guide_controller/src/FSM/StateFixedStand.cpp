@@ -19,11 +19,12 @@ std::array<double, 12> StateFixedStand::targetPosition() const {
 }
 
 void StateFixedStand::enter() {
-    if (previous_state_name != FSMStateName::COMIDENTIFICATION) {
+    if (previous_state_name != FSMStateName::COMIDENTIFICATION &&
+        previous_state_name != FSMStateName::SUSPENDEDSTANCE) {
         BaseFixedStand::enter();
         return;
     }
-    // COM has already returned to this state's exact target and confirmed rest.
+    // The test state has already returned to this state's target.
     // Preserve command/gains: resetting q_cmd to measured q would remove the load-bearing PD torque.
     for (int i = 0; i < 12; ++i) {
         cmd_pos_[i] = ctrl_interfaces_.joint_position_command_interface_[i].get().get_value();

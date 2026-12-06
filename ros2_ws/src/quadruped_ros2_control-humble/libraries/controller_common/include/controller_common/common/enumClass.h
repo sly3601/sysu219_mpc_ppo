@@ -21,6 +21,7 @@ enum class FSMStateName
     RLWALK,
     LEGIDENTIFICATION,
     COMIDENTIFICATION,
+    SUSPENDEDSTANCE,
 };
 
 enum class FSMMode

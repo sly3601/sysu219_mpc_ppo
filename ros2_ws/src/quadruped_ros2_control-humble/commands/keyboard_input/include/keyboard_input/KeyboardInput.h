@@ -10,6 +10,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <control_input_msgs/msg/inputs.hpp>
 #include <std_msgs/msg/empty.hpp>
+#include <std_msgs/msg/int8.hpp>
 
 class KeyboardInput final : public rclcpp::Node {
 public:
@@ -38,6 +39,7 @@ private:
     control_input_msgs::msg::Inputs inputs_;
     rclcpp::Publisher<control_input_msgs::msg::Inputs>::SharedPtr publisher_;
     rclcpp::Publisher<control_input_msgs::msg::Inputs>::SharedPtr motion_publisher_;
+    rclcpp::Publisher<std_msgs::msg::Int8>::SharedPtr suspended_key_publisher_;
     rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr trotting_frames_;
     Clock::time_point last_trotting_frame_{};
     Clock::time_point clear_command_at_{};

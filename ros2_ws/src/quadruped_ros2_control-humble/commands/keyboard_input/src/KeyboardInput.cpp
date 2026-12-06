@@ -51,6 +51,7 @@ public:
         layout->addWidget(new QLabel(QStringLiteral("支持组合键的策略可同时控制三轴，各轴长按 3 秒到上限"), this));
         layout->addWidget(new QLabel(QStringLiteral("1 被动   2 固定姿态   8 趴下   空格清零"), this));
         layout->addWidget(new QLabel(QStringLiteral("3–7 / 9 模式键（hybrid 站稳后选策略）"), this));
+        layout->addWidget(new QLabel(QStringLiteral("吊装测试 0 切对角腿   W/S 微调   Q 保存   2 退出"), this));
         refreshStatus();
     }
 
@@ -86,6 +87,7 @@ private:
 KeyboardInput::KeyboardInput() : Node("keyboard_input_node") {
     publisher_ = create_publisher<control_input_msgs::msg::Inputs>("/control_input", 10);
     motion_publisher_ = create_publisher<control_input_msgs::msg::Inputs>("/trotting_motion_input", 1);
+    suspended_key_publisher_ = create_publisher<std_msgs::msg::Int8>("/suspended_stance_test/key", 10);
     trotting_frames_ = create_subscription<std_msgs::msg::Empty>(
         "/trotting_active", rclcpp::QoS(1).best_effort(),
         [this](const std_msgs::msg::Empty&) { last_trotting_frame_ = Clock::now(); });
@@ -121,6 +123,15 @@ void KeyboardInput::AxisMotion::setKeys(bool positive, bool negative, Clock::tim
 
 void KeyboardInput::press(int key, bool repeat) {
     if (!rclcpp::ok()) return;
+    if (key == Qt::Key_0 ||
+        (!trottingActive() && (key == Qt::Key_W || key == Qt::Key_S || key == Qt::Key_Q))) {
+        if (!repeat) {
+            std_msgs::msg::Int8 event;
+            event.data = key == Qt::Key_0 ? '0' : key == Qt::Key_W ? 'w' : key == Qt::Key_S ? 's' : 'q';
+            suspended_key_publisher_->publish(event);
+        }
+        return;
+    }
     if (const auto* binding = findMotionKey(key)) {
         if (!repeat && trottingActive()) {
             auto& axis = motion_axes_[binding->axis];
@@ -130,9 +141,9 @@ void KeyboardInput::press(int key, bool repeat) {
         return;
     }
 
-    if (key >= Qt::Key_0 && key <= Qt::Key_9) {
+    if (key >= Qt::Key_1 && key <= Qt::Key_9) {
         if (repeat) return;
-        const int command = key == Qt::Key_0 ? 10 : key - Qt::Key_0;
+        const int command = key - Qt::Key_0;
         if (trottingActive() && ((command >= 3 && command <= 7) || command == 9)) return;
         stopMotion();
         last_trotting_frame_ = {};

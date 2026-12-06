@@ -97,6 +97,7 @@ public:
     void setRobotDescription(const std::string& xml);
     void startSession(const CtrlInterfaces& io);
     void stopSession() noexcept;
+    void restartAfterSuspension() noexcept;
     void submit(const rclcpp::Time& time, const rclcpp::Duration& period,
                 const CtrlInterfaces& io, const WaveGenerator& wave, const Estimator& reference,
                 bool fixed_stance_prior = false, bool reference_ready = true) noexcept;

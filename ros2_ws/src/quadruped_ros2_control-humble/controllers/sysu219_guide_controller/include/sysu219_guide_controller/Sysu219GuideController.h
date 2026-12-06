@@ -30,6 +30,7 @@
 
 namespace sysu219_guide_controller {
     class StateComIdentification;
+    class StateSuspendedStance;
     class ShadowInEKF;
     class ContactShadowInEKF;
     struct FSMStateList {
@@ -38,6 +39,7 @@ namespace sysu219_guide_controller {
         std::shared_ptr<StateFixedProne> fixedProne;
         std::shared_ptr<StateFixedDown> fixedDown;
         std::shared_ptr<StateFixedStand> fixedStand;
+        std::shared_ptr<StateSuspendedStance> suspendedStance;
         std::shared_ptr<StateFreeStand> freeStand;
         std::shared_ptr<StateTrotting> trotting;
 
