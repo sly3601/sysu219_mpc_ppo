@@ -322,6 +322,7 @@ def validate_actor_params(path, contract_id, yaml):
             raise ValueError("The diagonal actor requires a supported fixed pitch target (0 or -3.4 degrees).")
     contract = actor_contract(contract_id, hold_swing_apex=key9_swing != "true",
                               diagonal_pitch_target_rad=diagonal_pitch_rad)
+    # Diagonal snapshots retain the zero-valued standing range when the fixed target overrides it.
     range_pitch_rad = 0.0 if contract_id == DIAGONAL_STAND_POLICY_ID else contract["pitch_target_rad"]
     required_flags = ("fixedstand_pitch", "fixedstand_heading")
     if contract_id != DIAGONAL_STAND_POLICY_ID:
