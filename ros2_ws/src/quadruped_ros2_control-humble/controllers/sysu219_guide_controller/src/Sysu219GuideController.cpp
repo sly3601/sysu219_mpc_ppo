@@ -89,7 +89,7 @@ namespace sysu219_guide_controller
     {
         ctrl_component_.robot_model_->update();
         if (state_list_.suspendedStance && current_state_ == state_list_.suspendedStance) {
-            // Feet are suspended. Do not feed a false four-foot stance to either odometry backend.
+            // The test raises a diagonal pair. Do not feed a false four-foot stance to either backend.
             // The state transition starts a fresh odometry session on return.
             ctrl_component_.contact_observation_ready = false;
             last_odometry_ready_ = false;

@@ -96,9 +96,48 @@ def require_hybrid_policy(model):
         raise RuntimeError(f'结合版 PPO 策略与导出清单不匹配：{model}')
 
 
+def add_grounded_safety_catch(model):
+    # The harness acts at one point over the trunk. Translation and yaw are free.
+    # Independent 8-deg stops bound combined tilt to about 11 deg in any direction.
+    attach_z = '0.14'
+    tilt_stop = str(math.radians(8.0))
+    axes = (
+        ('x', 'prismatic', '1 0 0'),
+        ('y', 'prismatic', '0 1 0'),
+        ('z', 'prismatic', '0 0 1'),
+        ('yaw', 'revolute', '0 0 1'),
+        ('pitch', 'revolute', '0 1 0'),
+        ('roll', 'revolute', '1 0 0'),
+    )
+    parent = 'world'
+    for axis_name, joint_type, direction in axes:
+        child = 'base' if axis_name == 'roll' else f'harness_{axis_name}_link'
+        if child != 'base':
+            # Lightweight links are required by Gazebo Classic/ODE. They have no collisions.
+            link = ET.SubElement(model, 'link', name=child)
+            ET.SubElement(link, 'pose').text = f'0 0 {attach_z} 0 0 0'
+            ET.SubElement(link, 'gravity').text = 'false'
+            inertial = ET.SubElement(link, 'inertial')
+            ET.SubElement(inertial, 'mass').text = '0.05'
+            inertia = ET.SubElement(inertial, 'inertia')
+            for component in ('ixx', 'iyy', 'izz'):
+                ET.SubElement(inertia, component).text = '0.001'
+        joint = ET.SubElement(model, 'joint', name=f'harness_{axis_name}', type=joint_type)
+        ET.SubElement(joint, 'parent').text = parent
+        ET.SubElement(joint, 'child').text = child
+        if child == 'base':
+            ET.SubElement(joint, 'pose').text = f'0 0 {attach_z} 0 0 0'
+        axis = ET.SubElement(joint, 'axis')
+        ET.SubElement(axis, 'xyz').text = direction
+        if axis_name in ('pitch', 'roll'):
+            stop = ET.SubElement(axis, 'limit')
+            ET.SubElement(stop, 'lower').text = '-' + tilt_stop
+            ET.SubElement(stop, 'upper').text = tilt_stop
+        parent = child
+
+
 def write_suspended_model(description, directory):
     # Keep the original URDF for robot_state_publisher and gazebo_ros2_control.
-    # Only the model submitted to the factory gets a world-to-body ball joint.
     urdf = directory / 'robot.urdf'
     urdf.write_text(description, encoding='utf-8')
     conversion = subprocess.run(
@@ -110,13 +149,10 @@ def write_suspended_model(description, directory):
     model = sdf.find('./model')
     if model is None or model.find("./link[@name='base']") is None:
         raise RuntimeError('吊装模型未找到 Gazebo 合并后的 base link')
-    joint = ET.SubElement(model, 'joint', name='suspension_point', type='ball')
-    ET.SubElement(joint, 'parent').text = 'world'
-    ET.SubElement(joint, 'child').text = 'base'
-    # SDF joint pose defaults to the child's frame. The point is above the trunk.
-    ET.SubElement(joint, 'pose').text = '0 0 0.14 0 0 0'
+    add_grounded_safety_catch(model)
     path = directory / 'suspended_sysu219.sdf'
-    ET.ElementTree(sdf).write(path, encoding='utf-8', xml_declaration=True)
+    # Humble's spawn_entity.py parses the file as a Unicode string with lxml.
+    path.write_text(ET.tostring(sdf, encoding='unicode'), encoding='utf-8')
     return path
 
 
@@ -124,6 +160,7 @@ def launch_setup(context, *args, **kwargs):
     package_description = context.launch_configurations['pkg_description']
     init_height = context.launch_configurations['height']
     com_history_seconds = float(context.launch_configurations['com_history_seconds'])
+    software_rendering = context.launch_configurations['software_rendering'] == 'true'
 
     pkg_path = os.path.join(get_package_share_directory(package_description))
     leg_pd_prefix = get_package_prefix('leg_pd_controller')
@@ -201,14 +238,11 @@ def launch_setup(context, *args, **kwargs):
         diagnostics_status = '[PHYSICS_DEBUG] plugin available; enabled by Csv_DebugMode'
     robot_description = ET.tostring(root, encoding='unicode')
     spawn_source = ['-topic', 'robot_description']
-    spawn_pitch = '0.0'
     suspended_cleanup = []
     if suspended:
         temporary_model = tempfile.TemporaryDirectory(prefix='sysu219-suspension-')
         directory = Path(temporary_model.name)
         spawn_source = ['-file', str(write_suspended_model(robot_description, directory))]
-        init_height = str(max(1.10, float(init_height)))
-        spawn_pitch = str(math.radians(3.4))  # ROS/Gazebo +Y rotation is nose down.
         arm_params = directory / 'suspended_stance.yaml'
         arm_params.write_text(
             'sysu219_guide_controller:\n  ros__parameters:\n    suspended_stance_test_enabled: true\n',
@@ -244,7 +278,7 @@ def launch_setup(context, *args, **kwargs):
     gz_spawn_entity = Node(
         package='gazebo_ros',
         executable='spawn_entity.py',
-        output='screen',
+        output='both',
         arguments=[
             *spawn_source,
             '-entity', 'sysu219',
@@ -253,7 +287,7 @@ def launch_setup(context, *args, **kwargs):
             '-y', '0.0',
             '-z', init_height,
             '-R', '0.0',
-            '-P', spawn_pitch,
+            '-P', '0.0',
             '-Y', '0.0',
         ],
     )
@@ -333,7 +367,7 @@ def launch_setup(context, *args, **kwargs):
         *([LogInfo(msg='跳过未安装的附加 Gazebo 话题发布器：' + ', '.join(missing)
                        + '。原生 IMU 传感器和 ROS2 Control 接口仍启用。')] if missing else []),
         LogInfo(msg=diagnostics_status),
-        LogInfo(msg=(f'Gazebo 单点悬挂测试：机身生成高度 {init_height} m，站稳后按 0。' if suspended
+        LogInfo(msg=(f'Gazebo 单点限位测试：支撑腿落地，机身接近 10° 倾斜时限位。站稳后按 0。' if suspended
                      else f'Gazebo 生成位置：world，x=0，y=0，z={init_height}，姿态角均为 0。')),
         SetEnvironmentVariable(
             'AMENT_PREFIX_PATH',
@@ -344,6 +378,10 @@ def launch_setup(context, *args, **kwargs):
             'LD_LIBRARY_PATH',
             prepend_env_value('LD_LIBRARY_PATH', os.path.join(leg_pd_prefix, 'lib')),
         ),
+        *([
+            SetEnvironmentVariable('LIBGL_ALWAYS_SOFTWARE', '1'),
+            SetEnvironmentVariable('__GLX_VENDOR_LIBRARY_NAME', 'mesa'),
+        ] if software_rendering else []),
 
         rviz,
         *([com_visualizer] if policy in ('flat', 'tracking') and 'libgazebo_ros_p3d.so' not in missing else []),
@@ -438,8 +476,12 @@ def generate_launch_description():
                 description='SYSU219 gait PPO, hybrid PPO with InEKF, standing check or MPC-backed PPO'),
             height,
             DeclareLaunchArgument(
+                'software_rendering', default_value='false', choices=['true', 'false'],
+                description='Use Mesa software rendering for Gazebo and RViz in this launch',
+            ),
+            DeclareLaunchArgument(
                 'suspended_stance_test', default_value='false', choices=['true', 'false'],
-                description='Suspend SYSU219 from a single point and enable the fixed-stand test',
+                description='Enable the grounded stance test with an overhead tilt stop',
             ),
             *cpu_monitor_actions(),
             DeclareLaunchArgument(

@@ -60,6 +60,8 @@ source /opt/ros/humble/setup.bash
 source install/local_setup.bash
 ```
 
+如果是在仓库根目录执行的 colcon，以上步骤也从同一个仓库根目录加载 `install/local_setup.bash`。
+
 ## 真机
 
 在已加载本工作区的终端执行。
@@ -78,23 +80,29 @@ ros2 launch sysu219_guide_controller robot_hardware.launch.py policy:=hybrid rvi
 ros2 launch sysu219_guide_controller gazebo.launch.py policy:=hybrid
 ```
 
-## 单点吊装姿态测试
+若 Gazebo 启动日志报 `X_GLXCreateContext`，并且生成机器人时找不到 `/spawn_entity`，可在这次启动中使用 Mesa 软件渲染。同一参数也可追加到下面的吊装命令。
 
-Gazebo 使用同一个控制器。下面的启动方式把机身挂在顶部的单个球铰上，机身可绕挂点摆动，足底留出离地间隙。
+```bash
+ros2 launch sysu219_guide_controller gazebo.launch.py policy:=hybrid software_rendering:=true
+```
+
+## 单点防倒限位测试
+
+Gazebo 使用同一个控制器。支撑对角腿踩地承重，机身上方的单点约束允许平移和偏航，只限制俯仰和横滚。两轴各允许 ±8°，合成倾角最大约 11°，用来模拟防倒绳在接近 10° 时兜住机身的效果。
 
 ```bash
 ros2 launch sysu219_guide_controller gazebo.launch.py policy:=hybrid suspended_stance_test:=true
 ```
 
-真机沿用上面的启动命令。可靠吊起机身、确认四足离地后，在已加载工作区的终端启用测试。
+真机沿用上面的启动命令。固定好上方防倒绳，保留松量，让支撑腿正常踩地承重，再在已加载工作区的终端启用测试。
 
 ```bash
 ros2 param set /sysu219_guide_controller suspended_stance_test_enabled true
 ```
 
 - 到 FIXEDSTAND 后，等关节到位，再按 `0`。对齐测试名义站姿后，用约 3 秒抬起右前和左后，抬高 7 cm 后保持。测试中再按一次 `0`，两脚先降回支撑参考位，随后抬另一组。其他状态会丢弃 `0`，踏步指令照常执行。
-- 每按一次 `W/S`，四足名义支撑点共同前移或后移 3 mm，总偏移限在 ±40 mm。测试参考为低头 3.4°、横滚 0°，高度取自进入时的 FIXEDSTAND 几何。机身的实际角度与高度由吊点和负载决定。
-- 按 `Q` 将关节反馈和目标、足端坐标、IMU 和参考姿态写入当前 ROS 2 工作区的 `log/suspended_stance/pose_*.json`。终端会显示完整路径。
+- 每按一次 `W/S`，四足名义支撑点共同前移或后移 3 mm，总偏移限在 ±40 mm。测试参考为低头 3.4°、横滚 0°，高度取自进入时的 FIXEDSTAND 几何。实际机身由支撑腿承重，倾倒到限位附近才由防倒约束兜住。
+- 按 `Q` 将关节反馈和目标、足端坐标、IMU 和参考姿态写入本次 colcon 工作区的 `log/suspended_stance/pose_*.json`。从 `ros2_ws` 编译时保存在 `ros2_ws/log` 下，从仓库根目录编译时保存在根目录的 `log` 下。
 - 按 `2` 缓慢放腿并退出。吊装期间暂停向 InEKF 提交数据，返回 FIXEDSTAND 后重新初始化。真机落地站稳且里程计就绪后可按 `3`，也可按 `8` 趴下。
 
 ## 对角步态与四拍慢走

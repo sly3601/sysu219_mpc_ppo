@@ -60,7 +60,9 @@ std::filesystem::path snapshotDirectory() {
         if (prefix.filename() == "install") {
             // Both merged and isolated colcon layouts have this ancestor.
             const auto workspace = fs::canonical(prefix.parent_path());
-            if (!fs::is_directory(workspace / "src") ||
+            const bool has_source = fs::is_directory(workspace / "src") ||
+                fs::is_directory(workspace / "ros2_ws" / "src");
+            if (!has_source ||
                 workspace == "/tmp" || workspace.string().rfind("/tmp/", 0) == 0)
                 break;
             const auto destination = workspace / "log" / "suspended_stance";
