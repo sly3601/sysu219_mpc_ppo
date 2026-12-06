@@ -1,9 +1,9 @@
 {
-  "checkpoint": "model_2725.pt",
-  "run": "2026-12-06_16-50-54",
-  "checkpoint_sha256": "21e6098a0635c6c8058dcbde7f3c2241dc4547a1dbac27717b3c1f03ac86c50e",
+  "checkpoint": "model_725.pt",
+  "run": "2026-12-06_18-52-13_resume_model_50",
+  "checkpoint_sha256": "4aafc29f79162e46653026d8abf7e4f0de05c5754ad1784aa5b0207ab4fa834b",
   "contract": {
-    "id": "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v1",
+    "id": "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v2",
     "observation_width": 76,
     "observation_terms": [
       "base_ang_vel",
@@ -36,14 +36,14 @@
       0.0,
       0.0,
       0.0,
-      0.9,
-      0.9,
-      0.9,
-      0.9,
-      -1.53,
-      -1.53,
-      -1.3,
-      -1.3
+      0.899420240848,
+      0.899420240848,
+      0.992370954531,
+      0.992370954531,
+      -1.453994486517,
+      -1.453994486517,
+      -1.380859671511,
+      -1.380859671511
     ],
     "policy_period_s": 0.02,
     "controller_period_s": 0.004,
@@ -105,9 +105,9 @@
       0.3
     ],
     "forward_only": false,
-    "period_s": 0.65,
-    "stance_s": 0.325,
-    "swing_s": 0.325,
+    "period_s": 0.99,
+    "stance_s": 0.66,
+    "swing_s": 0.33,
     "phase_leg_order": [
       "FR",
       "FL",
@@ -116,8 +116,8 @@
     ],
     "phase_bias_s": [
       0.0,
-      0.325,
-      0.325,
+      0.495,
+      0.495,
       0.0
     ],
     "entry_cycle": 0.5,
@@ -125,15 +125,15 @@
     "gait_reference_command_filter_tau_s": 0.18,
     "gait_reference_swing_height_m": 0.07,
     "gait_reference_forward_bias_m": 0.0,
-    "pitch_target_rad": -0.059341194567807204,
+    "pitch_target_rad": 0.0,
     "heading_target": "first post-entry IMU heading plus integrated raw yaw rate",
     "planar_command_norm_limit_m_s": 0.2,
     "gait_reference_swing_apex_hold_s": 0.0,
     "gait_reference_swing_lift_scale": "binary per-leg activity latched at lift-off",
     "stop_at_zero": "finish active swing; zero clock, nominal feet and zero foot velocities after contact"
   },
-  "contract_sha256": "639fa9a15aa424afaf7c9f53d93d37305b7f4fcf2bf602af7277a831fac77888",
-  "onnx_sha256": "b572d8b43eacd115b995765809d17844971abcf8395fc5147f5d07aaf26e4210",
-  "onnx_reference_vs_torch_max_abs": 1.1920928955078125e-06,
+  "contract_sha256": "97e4714e8dbd0d87692f1a7e57df4c81bf1ebefb7f18cb199d36d9e630d82862",
+  "onnx_sha256": "cadea7e673b73559f9358f865a38ed56d8eba77580125f5aba390113deb29111",
+  "onnx_reference_vs_torch_max_abs": 4.410743713378906e-06,
   "keyboard_slot": 3
 }
