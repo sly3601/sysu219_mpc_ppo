@@ -1,7 +1,7 @@
 {
-  "checkpoint": "model_950.pt",
+  "checkpoint": "model_1050.pt",
   "run": "2026-12-06_23-47-43_resume_diagonal_rear_payload_8_16kg_model_725",
-  "checkpoint_sha256": "58b5607cfe93e2fe4a1d693bcd4a28cc920866247ce687736010aa8714b34627",
+  "checkpoint_sha256": "2b5f77f08fbee5bcd5ef1d17f083105fc7327347406fd062023228da00b7308c",
   "contract": {
     "id": "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v2",
     "observation_width": 76,
@@ -133,7 +133,7 @@
     "stop_at_zero": "finish active swing; zero clock, nominal feet and zero foot velocities after contact"
   },
   "contract_sha256": "97e4714e8dbd0d87692f1a7e57df4c81bf1ebefb7f18cb199d36d9e630d82862",
-  "onnx_sha256": "7f04756ca6568aad4836191f684be65bc490f504e845176dae5a45a276801ea9",
+  "onnx_sha256": "9124f006f2f69c73288cc41d7a433d501fa5b861d906b68e6ac2baaf237f236c",
   "onnx_reference_vs_torch_max_abs": 3.337860107421875e-06,
   "keyboard_slot": 3
 }
