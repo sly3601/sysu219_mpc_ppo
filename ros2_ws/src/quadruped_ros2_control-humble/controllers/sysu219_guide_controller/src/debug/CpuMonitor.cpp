@@ -1,4 +1,6 @@
-// Independent Linux/X11 monitor: no ROS, controller headers or control-thread hooks.
+// Independent Linux/X11 monitor with no control-thread hooks.
+#include "FootLoadMonitor.hpp"
+
 #include <X11/Xft/Xft.h>
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
@@ -11,13 +13,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <dirent.h>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <optional>
 #include <poll.h>
 #include <sched.h>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unordered_map>
@@ -276,6 +282,78 @@ class Sampler {
 volatile std::sig_atomic_t running = 1;
 void stop(int) { running = 0; }
 
+constexpr int kWidth = 290;
+constexpr int kHeight = 182;
+constexpr int kForceTop = 71;
+constexpr double kForceFullScale = 400.0;
+constexpr std::array<const char*, 9> kForceColors{
+    "#d9eee8", "#a9dbd0", "#6bc6b3", "#3eab91", "#c2b554",
+    "#dcaa51", "#e48c49", "#d96040", "#b43733"};
+using ForcePalette = std::array<XftColor, kForceColors.size()>;
+
+void drawText(XftDraw* draw, const XftColor& color, XftFont* font,
+              int x, int y, std::string_view text, bool right_aligned = false) {
+  const auto* bytes = reinterpret_cast<const FcChar8*>(text.data());
+  if (right_aligned) {
+    XGlyphInfo extents{};
+    XftTextExtentsUtf8(XftDrawDisplay(draw), font, bytes, text.size(), &extents);
+    x -= extents.xOff;
+  }
+  XftDrawStringUtf8(draw, &color, font, x, y, bytes, text.size());
+}
+
+void drawFootLoads(Display* display, Window window, GC gc, XftDraw* draw, XftFont* font,
+                   const XftColor& ink, const XftColor& muted, const XftColor& track,
+                   const ForcePalette& palette, const std::array<double, 4>& loads) {
+  XClearArea(display, window, 0, kForceTop, kWidth, kHeight - kForceTop, False);
+  XSetForeground(display, gc, track.pixel);
+  XDrawLine(display, window, gc, 12, kForceTop + 1, kWidth - 12, kForceTop + 1);
+  drawText(draw, ink, font, 12, 93, "足底力估算（N）");
+  char scale[32];
+  std::snprintf(scale, sizeof(scale), "满格 %.0f", kForceFullScale);
+  drawText(draw, muted, font, kWidth - 12, 93, scale, true);
+
+  // Simplified top view with the nose up. The pads and the four bars share a scale.
+  XSetForeground(display, gc, track.pixel);
+  XFillRectangle(display, window, gc, 39, 121, 32, 42);
+  XSetForeground(display, gc, muted.pixel);
+  XDrawRectangle(display, window, gc, 39, 121, 32, 42);
+  XPoint nose[]{{47, 121}, {55, 107}, {63, 121}};
+  XFillPolygon(display, window, gc, nose, 3, Convex, CoordModeOrigin);
+  XDrawLine(display, window, gc, 39, 124, 23, 119);
+  XDrawLine(display, window, gc, 71, 124, 87, 119);
+  XDrawLine(display, window, gc, 39, 160, 23, 165);
+  XDrawLine(display, window, gc, 71, 160, 87, 165);
+
+  constexpr std::array<int, 4> indices{1, 0, 3, 2};  // FR, FL, RR, RL sensor order.
+  constexpr std::array<const char*, 4> labels{"左前", "右前", "左后", "右后"};
+  constexpr std::array<int, 4> pad_x{23, 87, 23, 87};
+  constexpr std::array<int, 4> pad_y{119, 119, 165, 165};
+  constexpr int bar_x = 154, bar_width = 77, bar_height = 8;
+  for (std::size_t row = 0; row < indices.size(); ++row) {
+    const auto value = loads[indices[row]];
+    const bool valid = std::isfinite(value);
+    const double ratio = valid ? std::clamp(value / kForceFullScale, 0.0, 1.0) : 0.0;
+    const auto color_index = static_cast<std::size_t>(std::lround(ratio * (palette.size() - 1)));
+    const auto& color = valid ? palette[color_index] : track;
+    const int bar_y = 109 + 19 * static_cast<int>(row);
+    XSetForeground(display, gc, track.pixel);
+    XFillRectangle(display, window, gc, bar_x, bar_y, bar_width, bar_height);
+    XSetForeground(display, gc, color.pixel);
+    const auto fill = static_cast<unsigned>(std::lround(ratio * bar_width));
+    if (fill > 0) XFillRectangle(display, window, gc, bar_x, bar_y, fill, bar_height);
+    XFillArc(display, window, gc, pad_x[row] - 8, pad_y[row] - 8, 16, 16, 0, 360 * 64);
+    XSetForeground(display, gc, muted.pixel);
+    XDrawArc(display, window, gc, pad_x[row] - 8, pad_y[row] - 8, 16, 16, 0, 360 * 64);
+    drawText(draw, ink, font, 114, bar_y + 9, labels[row]);
+    char reading[32];
+    if (!valid) std::snprintf(reading, sizeof(reading), "—");
+    else if (value >= 10000.0) std::snprintf(reading, sizeof(reading), "≥10k");
+    else std::snprintf(reading, sizeof(reading), "%.0f", std::max(0.0, value));
+    drawText(draw, valid ? ink : muted, font, kWidth - 12, bar_y + 9, reading, true);
+  }
+}
+
 int runWindow(const std::string& workspace, int launch_pid) {
   Process launch;
   if (launch_pid > 0 && !readProcess(launch_pid, launch)) return 0;
@@ -296,12 +374,11 @@ int runWindow(const std::string& workspace, int launch_pid) {
     return 0;
   }
   const Window root = RootWindow(display, screen);
-  constexpr int width = 290, height = 76;
   const Window window = XCreateSimpleWindow(display, root,
-      std::max(0, DisplayWidth(display, screen) - width - 32), 64,
-      width, height, 0, 0, WhitePixel(display, screen));
+      std::max(0, DisplayWidth(display, screen) - kWidth - 32), 64,
+      kWidth, kHeight, 0, 0, WhitePixel(display, screen));
   const auto atom = [display](const char* name) { return XInternAtom(display, name, False); };
-  const std::string title = "处理器占用率";
+  const std::string title = "处理器与足底力";
   const Atom utf8 = atom("UTF8_STRING");
   XChangeProperty(display, window, atom("_NET_WM_NAME"), utf8, 8, PropModeReplace,
                   reinterpret_cast<const unsigned char*>(title.data()), title.size());
@@ -314,10 +391,10 @@ int runWindow(const std::string& workspace, int launch_pid) {
                   reinterpret_cast<const unsigned char*>(states.data()), states.size());
   XSizeHints size{};
   size.flags = PPosition | PMinSize | PMaxSize;
-  size.x = std::max(0, DisplayWidth(display, screen) - width - 32);
+  size.x = std::max(0, DisplayWidth(display, screen) - kWidth - 32);
   size.y = 64;
-  size.min_width = size.max_width = width;
-  size.min_height = size.max_height = height;
+  size.min_width = size.max_width = kWidth;
+  size.min_height = size.max_height = kHeight;
   XSetWMNormalHints(display, window, &size);
   XWMHints hints{};
   hints.flags = InputHint;
@@ -326,6 +403,7 @@ int runWindow(const std::string& workspace, int launch_pid) {
   Atom close = atom("WM_DELETE_WINDOW");
   XSetWMProtocols(display, window, &close, 1);
   XSelectInput(display, window, ExposureMask | StructureNotifyMask);
+  const GC gc = XCreateGC(display, window, 0, nullptr);
   XftDraw* draw = XftDrawCreate(display, window, DefaultVisual(display, screen),
                               DefaultColormap(display, screen));
   std::array<XftColor, 4> colors{};
@@ -334,34 +412,64 @@ int runWindow(const std::string& workspace, int launch_pid) {
     XftColorAllocName(display, DefaultVisual(display, screen), DefaultColormap(display, screen),
                      names[i], &colors[i]);
   }
+  XftColor ink{}, track{};
+  XftColorAllocName(display, DefaultVisual(display, screen), DefaultColormap(display, screen),
+                   "#243139", &ink);
+  XftColorAllocName(display, DefaultVisual(display, screen), DefaultColormap(display, screen),
+                   "#e2e7ea", &track);
+  ForcePalette force_palette{};
+  for (std::size_t i = 0; i < force_palette.size(); ++i) {
+    XftColorAllocName(display, DefaultVisual(display, screen), DefaultColormap(display, screen),
+                     kForceColors[i], &force_palette[i]);
+  }
   XMapWindow(display, window);
+  std::optional<FootLoadMonitor> foot_monitor;
+  try {
+    foot_monitor.emplace("base");
+  } catch (const std::exception& error) {
+    std::cerr << "足底力监视初始化失败：" << error.what() << '\n';
+  }
+  std::array<double, 4> loads{};
+  loads.fill(std::numeric_limits<double>::quiet_NaN());
   Sampler sampler(workspace, launch_pid);
   const bool watch_parent = launch_pid > 0;
   double total = -1, project = -1;
   sampler.sample(total, project);
-  auto next_sample = Clock::now() + std::chrono::seconds(1);
-  bool repaint = true;
+  auto next_cpu = Clock::now() + std::chrono::seconds(1);
+  auto next_force = Clock::now();
+  bool repaint_cpu = true, repaint_force = true;
   while (running) {
     while (XPending(display)) {
       XEvent event{};
       XNextEvent(display, &event);
-      if (event.type == Expose) repaint = true;
+      if (event.type == Expose) repaint_cpu = repaint_force = true;
       if (event.type == ClientMessage && static_cast<Atom>(event.xclient.data.l[0]) == close) {
         running = 0;
       }
     }
     if (!running) break;
     const auto now = Clock::now();
-    if (now >= next_sample) {
+    if (now >= next_cpu) {
       Process parent;
       if (watch_parent && (!readProcess(launch_pid, parent) || parent.started != launch.started ||
                            parent.state == 'Z')) break;
       if (!sampler.sample(total, project)) total = project = -1;
-      next_sample = Clock::now() + std::chrono::seconds(1);
-      repaint = true;
+      next_cpu = Clock::now() + std::chrono::seconds(1);
+      repaint_cpu = true;
     }
-    if (repaint) {
-      XClearWindow(display, window);
+    if (foot_monitor && now >= next_force) {
+      try {
+        loads = foot_monitor->sample();
+      } catch (const std::exception& error) {
+        std::cerr << "足底力监视已停止：" << error.what() << '\n';
+        foot_monitor.reset();
+        loads.fill(std::numeric_limits<double>::quiet_NaN());
+      }
+      next_force = Clock::now() + std::chrono::milliseconds(100);
+      repaint_force = true;
+    }
+    if (repaint_cpu) {
+      XClearArea(display, window, 0, 0, kWidth, kForceTop, False);
       const std::array<double, 2> values{total, project};
       const std::array<const char*, 2> labels{"总处理器占用率：", "工程处理器占用率："};
       for (int row = 0; row < 2; ++row) {
@@ -369,20 +477,32 @@ int runWindow(const std::string& workspace, int launch_pid) {
         if (values[row] == -2.0) std::snprintf(value, sizeof(value), "采样不同步");
         else if (values[row] < 0) std::snprintf(value, sizeof(value), "采样中");
         else std::snprintf(value, sizeof(value), "%.1f%%", values[row]);
-        const auto text = std::string(labels[row]) + value;
-        XftDrawStringUtf8(draw, &colors[colorIndex(values[row])], font, 12, 29 + row * 30,
-                         reinterpret_cast<const FcChar8*>(text.data()), text.size());
+        char text[96];
+        std::snprintf(text, sizeof(text), "%s%s", labels[row], value);
+        drawText(draw, colors[colorIndex(values[row])], font, 12, 29 + row * 30, text);
       }
-      XFlush(display);
-      repaint = false;
     }
-    const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next_sample - Clock::now());
+    if (repaint_force) {
+      drawFootLoads(display, window, gc, draw, font, ink, colors.back(), track, force_palette, loads);
+    }
+    if (repaint_cpu || repaint_force) {
+      XFlush(display);
+      repaint_cpu = repaint_force = false;
+    }
+    const auto wake = foot_monitor ? std::min(next_cpu, next_force) : next_cpu;
+    const auto wait = std::chrono::ceil<std::chrono::milliseconds>(wake - Clock::now());
     pollfd descriptor{ConnectionNumber(display), POLLIN, 0};
     poll(&descriptor, 1, std::max(0, static_cast<int>(wait.count())));
   }
   for (auto& color : colors) {
     XftColorFree(display, DefaultVisual(display, screen), DefaultColormap(display, screen), &color);
   }
+  for (auto& color : force_palette) {
+    XftColorFree(display, DefaultVisual(display, screen), DefaultColormap(display, screen), &color);
+  }
+  XftColorFree(display, DefaultVisual(display, screen), DefaultColormap(display, screen), &track);
+  XftColorFree(display, DefaultVisual(display, screen), DefaultColormap(display, screen), &ink);
+  XFreeGC(display, gc);
   XftDrawDestroy(draw);
   XftFontClose(display, font);
   XDestroyWindow(display, window);

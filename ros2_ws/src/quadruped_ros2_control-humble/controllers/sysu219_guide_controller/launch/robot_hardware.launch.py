@@ -149,10 +149,12 @@ def launch_setup(context, *, suspended_stance_test=False):
 
 
 def make_launch_description(*, suspended_stance_test=False):
+    monitor = runpy.run_path(str(Path(__file__).resolve().with_name('monitor_launch.py')))
     return LaunchDescription([
         DeclareLaunchArgument('pkg_description', default_value='sysu219_description'),
         DeclareLaunchArgument('policy', default_value='hybrid', choices=list(PURE_POLICIES)),
         DeclareLaunchArgument('rviz', default_value='true', choices=['true', 'false']),
+        *monitor['cpu_monitor_actions'](),
         OpaqueFunction(function=launch_setup, kwargs={'suspended_stance_test': suspended_stance_test}),
     ])
 

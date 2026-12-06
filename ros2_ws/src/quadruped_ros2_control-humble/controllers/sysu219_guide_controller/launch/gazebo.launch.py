@@ -29,22 +29,6 @@ from launch_ros.substitutions import FindPackageShare
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 
 
-def cpu_monitor_actions():
-    prefix = Path(get_package_prefix('sysu219_guide_controller'))
-    executable = prefix / 'lib' / 'sysu219_guide_controller' / 'sysu219_cpu_monitor'
-    workspace = next((str(path.parent) for path in (prefix, *prefix.parents)
-                      if path.name == 'install'), '')
-    if not executable.is_file() or not os.environ.get('DISPLAY') or not workspace:
-        return [LogInfo(msg='处理器监视：无图形桌面或监视程序不可用，已跳过窗口。')]
-    return [ExecuteProcess(
-        cmd=[str(executable), '--workspace', workspace, '--launch-pid', str(os.getpid())],
-        name='sysu219_cpu_monitor',
-        output='log',
-        sigterm_timeout='2',
-        sigkill_timeout='2',
-    )]
-
-
 def prepend_env_value(name, value):
     current_value = os.environ.get(name, "")
     if not current_value:
@@ -396,6 +380,7 @@ def launch_setup(context, *, suspended_stance_test=False):
 
 
 def make_launch_description(*, suspended_stance_test=False):
+    monitor = runpy.run_path(str(Path(__file__).resolve().with_name('monitor_launch.py')))
     pkg_description = DeclareLaunchArgument(
         'pkg_description',
         default_value='sysu219_description',
@@ -425,7 +410,7 @@ def make_launch_description(*, suspended_stance_test=False):
                 'suspended_stance_test', default_value='false', choices=['true', 'false'],
                 description='Enable the grounded stance test with an overhead tilt stop',
             ),
-            *cpu_monitor_actions(),
+            *monitor['cpu_monitor_actions'](),
             DeclareLaunchArgument(
                 'com_history_seconds', default_value='10.0',
                 description='Duration of COM comparison traces in simulation seconds'),

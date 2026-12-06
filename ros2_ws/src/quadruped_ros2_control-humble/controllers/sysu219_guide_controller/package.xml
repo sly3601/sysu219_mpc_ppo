@@ -18,6 +18,8 @@
     <depend>pluginlib</depend>
     <depend>control_input_msgs</depend>
     <depend>kdl_parser</depend>
+    <depend>orocos_kdl</depend>
+    <build_depend>eigen</build_depend>
     <depend>urdf</depend>
     <depend>tinyxml2_vendor</depend>
     
@@ -27,6 +29,7 @@
     <depend>visualization_msgs</depend>
     <depend>geometry_msgs</depend>
     <depend>std_msgs</depend>
+    <depend>sensor_msgs</depend>
     <depend>tf2_ros</depend>
 
     <depend>ocs2_core</depend>
@@ -48,7 +51,6 @@
     <exec_depend>gazebo_plugins</exec_depend>
     <depend>gazebo_ros2_control</depend>
     <exec_depend>rclpy</exec_depend>
-    <exec_depend>sensor_msgs</exec_depend>
     <exec_depend>tf2_msgs</exec_depend>
     <exec_depend>python3-numpy</exec_depend>
     <exec_depend>python3-tk</exec_depend>
