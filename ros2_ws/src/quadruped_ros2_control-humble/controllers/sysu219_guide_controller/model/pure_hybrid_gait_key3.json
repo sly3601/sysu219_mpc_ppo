@@ -1,7 +1,7 @@
 {
-  "checkpoint": "model_2100.pt",
-  "run": "2026-12-06_11-32-51",
-  "checkpoint_sha256": "bfe075676b33fa87c4a33c9bb1300a566c3ca9a7f2f729527ebf331a01f331dc",
+  "checkpoint": "model_2725.pt",
+  "run": "2026-12-06_16-50-54",
+  "checkpoint_sha256": "21e6098a0635c6c8058dcbde7f3c2241dc4547a1dbac27717b3c1f03ac86c50e",
   "contract": {
     "id": "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v1",
     "observation_width": 76,
@@ -133,7 +133,7 @@
     "stop_at_zero": "finish active swing; zero clock, nominal feet and zero foot velocities after contact"
   },
   "contract_sha256": "639fa9a15aa424afaf7c9f53d93d37305b7f4fcf2bf602af7277a831fac77888",
-  "onnx_sha256": "28463484a69719ad477fc3b75627ea95ff9889526875637bf78ba319bf2514af",
-  "onnx_reference_vs_torch_max_abs": 1.9073486328125e-06,
+  "onnx_sha256": "b572d8b43eacd115b995765809d17844971abcf8395fc5147f5d07aaf26e4210",
+  "onnx_reference_vs_torch_max_abs": 1.1920928955078125e-06,
   "keyboard_slot": 3
 }
