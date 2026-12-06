@@ -28,9 +28,10 @@
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
 
+class StateSuspendedStance;
+
 namespace sysu219_guide_controller {
     class StateComIdentification;
-    class StateSuspendedStance;
     class ShadowInEKF;
     class ContactShadowInEKF;
     struct FSMStateList {
