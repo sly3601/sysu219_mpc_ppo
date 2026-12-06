@@ -33,12 +33,11 @@ Required hardware interfaces:
 
 ## 2. Build
 
-```bash
-cd ~/sysu219_mpc_ppo/ros2_ws
-colcon build --packages-up-to sysu219_guide_controller
-```
+Use either full workspace build command in the [project README](../../../../../README.md#全局编译).
 
 ## 3. Launch
+
+In the directory used to build the workspace, run `source install/setup.bash` before launching.
 
 ### 3.1 Real Sysu219 Robot
 
@@ -46,14 +45,12 @@ Uses `config/hardware_config.yaml` (through `ros2_control.xacro`) as the hardwar
 `config/robot_control.yaml` as the controller manager parameter file.
 
 ```bash
-source ~/sysu219_mpc_ppo/ros2_ws/install/setup.bash
-ros2 launch sysu219_guide_controller robot_hardware.launch.py pkg_description:=sysu219_description
+ros2 launch sysu219_guide_controller robot_hardware.launch.py
 ```
 
 ### 3.2 Mujoco Simulation
 > **Warm Reminder**: You need to launch the Mujoco C++ simulation before launch the controller.
 ```bash
-source ~/sysu219_mpc_ppo/ros2_ws/install/setup.bash
 ros2 launch sysu219_guide_controller mujoco.launch.py pkg_description:=sysu219_description
 ```
 
@@ -63,8 +60,7 @@ Uses the `GAZEBO=true CLASSIC=true` branch of `robot.xacro`, which loads `config
 additionally spawns `leg_pd_controller` because Gazebo only exposes effort interfaces.
 
 ```bash
-source ~/sysu219_mpc_ppo/ros2_ws/install/setup.bash
-ros2 launch sysu219_guide_controller gazebo.launch.py pkg_description:=sysu219_description
+ros2 launch sysu219_guide_controller gazebo.launch.py
 ```
 
 ### 3.4 Gazebo Harmonic (ROS2 Jazzy)
@@ -73,7 +69,6 @@ Gazebo Harmonic lives in the `gz_quadruped_playground` package, which spawns `sy
 (or `ocs2.launch.py` with `controller:=ocs2`) after starting Gazebo:
 
 ```bash
-source ~/sysu219_mpc_ppo/ros2_ws/install/setup.bash
 ros2 launch gz_quadruped_playground gazebo.launch.py
 ```
 
@@ -94,10 +89,10 @@ that disables the motors; every other state holds the joints with the MIT gains 
 | `BALANCETEST` | Foot force distribution test |
 | `RLWALK` | Reinforcement learning policy walk |
 
-For `policy:=hybrid`, keys `3`, `4`, `5`, `6`, `7`, and `9` select PPO models only
+With the default Hybrid controller, keys `3`, `4`, `5`, `6`, `7`, and `9` select PPO models only
 after the FIXEDSTAND transition finishes. Return to FIXEDSTAND with `2` before selecting
-another policy. Key `3` selects the latest feature-swing policy and key `4` selects Apex.
-An empty slot keeps the robot in FIXEDSTAND.
+another policy. See the current model assignments and stance test entry points in the
+[project README](../../../../../README.md). An empty slot keeps the robot in FIXEDSTAND.
 
 Key mapping (`commands/keyboard_input`, same `command` ids as the gamepad nodes):
 

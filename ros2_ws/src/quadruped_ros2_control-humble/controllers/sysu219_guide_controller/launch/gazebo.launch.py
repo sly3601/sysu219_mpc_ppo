@@ -156,7 +156,7 @@ def write_suspended_model(description, directory):
     return path
 
 
-def launch_setup(context, *args, **kwargs):
+def launch_setup(context, *, suspended_stance_test=False):
     package_description = context.launch_configurations['pkg_description']
     init_height = context.launch_configurations['height']
     com_history_seconds = float(context.launch_configurations['com_history_seconds'])
@@ -185,7 +185,7 @@ def launch_setup(context, *args, **kwargs):
     missing = optional_sensor_publishers(root, plugin_dirs)
 
     policy = context.launch_configurations['policy']
-    suspended = context.launch_configurations['suspended_stance_test'] == 'true'
+    suspended = suspended_stance_test or context.launch_configurations['suspended_stance_test'] == 'true'
     if suspended and policy != 'hybrid':
         raise RuntimeError('吊装测试需要 policy:=hybrid')
     guide_policy_args = []
@@ -243,11 +243,7 @@ def launch_setup(context, *args, **kwargs):
         temporary_model = tempfile.TemporaryDirectory(prefix='sysu219-suspension-')
         directory = Path(temporary_model.name)
         spawn_source = ['-file', str(write_suspended_model(robot_description, directory))]
-        arm_params = directory / 'suspended_stance.yaml'
-        arm_params.write_text(
-            'sysu219_guide_controller:\n  ros__parameters:\n    suspended_stance_test_enabled: true\n',
-            encoding='utf-8',
-        )
+        arm_params = Path(__file__).resolve().with_name('suspended_stance_test.yaml')
         guide_policy_args.extend(['--param-file', str(arm_params)])
         suspended_cleanup.append(RegisterEventHandler(OnShutdown(on_shutdown=[
             OpaqueFunction(function=lambda _: temporary_model.cleanup()),
@@ -307,46 +303,19 @@ def launch_setup(context, *args, **kwargs):
         ],
     )
 
-    joint_state_publisher = Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=[
-            "joint_state_broadcaster",
-            "--controller-manager",
-            "/controller_manager",
-        ],
-    )
+    def spawner(controller, *arguments):
+        return Node(
+            package='controller_manager', executable='spawner',
+            arguments=[controller, '--controller-manager', '/controller_manager', *arguments],
+        )
 
-    imu_sensor_broadcaster = Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=[
-            "imu_sensor_broadcaster",
-            "--controller-manager",
-            "/controller_manager",
-        ],
-    )
-
-    leg_pd_controller = Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=[
-            "leg_pd_controller",
-            "--controller-manager",
-            "/controller_manager",
-        ],
-    )
-
-    sysu219_guide_controller = Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=[
-            "sysu219_guide_controller",
-            "--controller-manager",
-            "/controller_manager",
-            *guide_policy_args,
-        ],
-    )
+    startup_chain = [
+        gz_spawn_entity,
+        spawner('joint_state_broadcaster'),
+        spawner('imu_sensor_broadcaster'),
+        spawner('leg_pd_controller'),
+        spawner('sysu219_guide_controller', *guide_policy_args),
+    ]
 
     # 与界面 Reset Model Poses 相同的模型复位；控制器启动成功后只调用一次。
     # 不重置仿真时钟，不在控制循环中复位，不添加常驻进程。
@@ -406,39 +375,11 @@ def launch_setup(context, *args, **kwargs):
 
         robot_state_publisher,
 
-        gz_spawn_entity,
-
+        *(RegisterEventHandler(OnProcessExit(target_action=current, on_exit=on_success(following)))
+          for current, following in zip(startup_chain, startup_chain[1:])),
         RegisterEventHandler(
             event_handler=OnProcessExit(
-                target_action=gz_spawn_entity,
-                on_exit=on_success(joint_state_publisher),
-            )
-        ),
-
-        RegisterEventHandler(
-            event_handler=OnProcessExit(
-                target_action=joint_state_publisher,
-                on_exit=on_success(imu_sensor_broadcaster),
-            )
-        ),
-
-        RegisterEventHandler(
-            event_handler=OnProcessExit(
-                target_action=imu_sensor_broadcaster,
-                on_exit=on_success(leg_pd_controller),
-            )
-        ),
-
-        RegisterEventHandler(
-            event_handler=OnProcessExit(
-                target_action=leg_pd_controller,
-                on_exit=on_success(sysu219_guide_controller),
-            )
-        ),
-
-        RegisterEventHandler(
-            event_handler=OnProcessExit(
-                target_action=sysu219_guide_controller,
+                target_action=startup_chain[-1],
                 on_exit=on_success(LogInfo(msg='吊装控制器已启动。')) if suspended else on_success(
                     LogInfo(msg='Gazebo 控制器已启动，执行一次模型位姿复位。'), reset_model_poses),
             )
@@ -450,10 +391,11 @@ def launch_setup(context, *args, **kwargs):
                 on_exit=report_reset_result,
             )
         ),
+        gz_spawn_entity,
     ]
 
 
-def generate_launch_description():
+def make_launch_description(*, suspended_stance_test=False):
     pkg_description = DeclareLaunchArgument(
         'pkg_description',
         default_value='sysu219_description',
@@ -471,12 +413,12 @@ def generate_launch_description():
         [
             pkg_description,
             DeclareLaunchArgument(
-                'policy', default_value='pure',
+                'policy', default_value='hybrid',
                 choices=['pure', 'smooth', 'local', 'hybrid', 'stand', 'flat', 'tracking', 'slow_walk', 'history_slow_walk'],
                 description='SYSU219 gait PPO, hybrid PPO with InEKF, standing check or MPC-backed PPO'),
             height,
             DeclareLaunchArgument(
-                'software_rendering', default_value='false', choices=['true', 'false'],
+                'software_rendering', default_value='true', choices=['true', 'false'],
                 description='Use Mesa software rendering for Gazebo and RViz in this launch',
             ),
             DeclareLaunchArgument(
@@ -487,6 +429,10 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 'com_history_seconds', default_value='10.0',
                 description='Duration of COM comparison traces in simulation seconds'),
-            OpaqueFunction(function=launch_setup),
+            OpaqueFunction(function=launch_setup, kwargs={'suspended_stance_test': suspended_stance_test}),
         ]
     )
+
+
+def generate_launch_description():
+    return make_launch_description()

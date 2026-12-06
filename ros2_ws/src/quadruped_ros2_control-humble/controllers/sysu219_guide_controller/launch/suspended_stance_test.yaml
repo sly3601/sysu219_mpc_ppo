@@ -1,0 +1,3 @@
+sysu219_guide_controller:
+  ros__parameters:
+    suspended_stance_test_enabled: true

@@ -38,15 +38,9 @@ Required hardware interfaces:
   * joint velocity
 
 ## 2. Build
-```bash
-cd ~/sysu219_mpc_ppo/ros2_ws
-colcon build --packages-up-to leg_pd_controller
-```
+
+Use either full workspace build command in the [project README](../../../../../README.md#全局编译).
 
 ## 3. Run
 
-On Gazebo Classic 11 (ROS2 Humble) it is spawned automatically by
-[sysu219_guide_controller/launch/gazebo.launch.py](../sysu219_guide_controller/launch/gazebo.launch.py):
-```bash
-ros2 launch sysu219_guide_controller gazebo.launch.py pkg_description:=sysu219_description
-```
+The [Gazebo launch](../../../../../README.md#启动) starts this controller automatically.

@@ -4,44 +4,27 @@ This repository contains the URDF model of Sysu219.
 
 ## Build
 
-```bash
-cd ~/sysu219_mpc_ppo/ros2_ws
-colcon build --packages-up-to sysu219_description  --symlink-install
-```
+Use either full workspace build command in the [project README](../../../../../../README.md#全局编译).
 
 ## Visualize the robot
 
-To visualize and check the configuration of the robot in rviz, simply launch:
+From the build directory, load the workspace and open the robot description in RViz.
 
 ```bash
-source ~/sysu219_mpc_ppo/ros2_ws/install/setup.bash
+source install/setup.bash
 ros2 launch sysu219_description visualize.launch.py
 ```
 
 ## Launch ROS2 Control
 
-### Real Sysu219 Robot
-
-* Sysu219 Guide Controller
-  ```bash
-  source ~/sysu219_mpc_ppo/ros2_ws/install/setup.bash
-  ros2 launch sysu219_guide_controller robot_hardware.launch.py pkg_description:=sysu219_description
-  ```
+See the [project README](../../../../../../README.md) for the normal hardware and Gazebo Classic
+startup commands.
 
 ### Mujoco Simulator
 
 * Sysu219 Guide Controller
   ```bash
-  source ~/sysu219_mpc_ppo/ros2_ws/install/setup.bash
   ros2 launch sysu219_guide_controller mujoco.launch.py pkg_description:=sysu219_description
-  ```
-
-### Gazebo Classic 11 (ROS2 Humble)
-
-* Sysu219 Guide Controller
-  ```bash
-  source ~/sysu219_mpc_ppo/ros2_ws/install/setup.bash
-  ros2 launch sysu219_guide_controller gazebo.launch.py pkg_description:=sysu219_description
   ```
 
 ### Gazebo Harmonic (ROS2 Jazzy)
@@ -49,7 +32,6 @@ ros2 launch sysu219_description visualize.launch.py
 Gazebo Harmonic is provided by the `gz_quadruped_playground` package:
 
 ```bash
-source ~/sysu219_mpc_ppo/ros2_ws/install/setup.bash
 ros2 launch gz_quadruped_playground gazebo.launch.py
 ```
 

@@ -1,4 +1,4 @@
-"""SYSU219 hardware with a checked local pure gait policy."""
+"""SYSU219 hardware with the Hybrid PPO controller by default."""
 
 import hashlib
 import json
@@ -20,13 +20,11 @@ from launch_ros.actions import Node
 
 
 def local_install():
-    # A colcon symlink install can expose either the installed or the source launch path.
-    for path in Path(__file__).absolute().parents:
+    prefix = Path(get_package_prefix('sysu219_guide_controller')).resolve()
+    for path in (prefix, *prefix.parents):
         if path.name == 'install':
-            return path.resolve()
-        if path.name == 'src':
-            return (path.parent / 'install').resolve()
-    raise RuntimeError('无法识别此启动文件所属的 ROS 工作区，请加载本工程的 install/local_setup.bash。')
+            return path
+    raise RuntimeError('无法识别本工程的安装目录。请在编译目录执行 source install/setup.bash。')
 
 
 PURE_POLICIES = {
@@ -81,14 +79,14 @@ def after_success(process, next_process):
     return RegisterEventHandler(OnProcessExit(target_action=process, on_exit=handle_exit))
 
 
-def launch_setup(context):
+def launch_setup(context, *, suspended_stance_test=False):
     install = local_install()
     description_name = LaunchConfiguration('pkg_description').perform(context)
     kind = LaunchConfiguration('policy').perform(context)
     for name in dict.fromkeys(('sysu219_guide_controller', 'sysu219_description', description_name, 'hardware_sysu219')):
         prefix = Path(get_package_prefix(name)).resolve()
         if prefix != install and install not in prefix.parents:
-            raise RuntimeError(f'{name} 解析到了其他工作区：{prefix}。请加载 {install}/local_setup.bash。')
+            raise RuntimeError(f'{name} 解析到了其他工作区：{prefix}。请在 {install.parent} 执行 source install/setup.bash。')
     controller_share = Path(get_package_share_directory('sysu219_guide_controller'))
     require_pure_policy(controller_share / 'model', kind)
 
@@ -106,6 +104,10 @@ def launch_setup(context):
     # Match the original 500 Hz hardware read/write loop. The spawner applies
     # the policy override to the guide only, which runs at 250 Hz.
     guide_parameters = [*hardware_parameters, str(config / policy_config)]
+    if suspended_stance_test:
+        if kind != 'hybrid':
+            raise RuntimeError('单点防倒限位测试需要 Hybrid 控制器。')
+        guide_parameters.append(str(Path(__file__).resolve().with_name('suspended_stance_test.yaml')))
     manager = Node(
         package='controller_manager', executable='ros2_control_node',
         parameters=hardware_parameters,
@@ -146,10 +148,14 @@ def launch_setup(context):
     return actions
 
 
-def generate_launch_description():
+def make_launch_description(*, suspended_stance_test=False):
     return LaunchDescription([
         DeclareLaunchArgument('pkg_description', default_value='sysu219_description'),
-        DeclareLaunchArgument('policy', default_value='pure', choices=list(PURE_POLICIES)),
+        DeclareLaunchArgument('policy', default_value='hybrid', choices=list(PURE_POLICIES)),
         DeclareLaunchArgument('rviz', default_value='true', choices=['true', 'false']),
-        OpaqueFunction(function=launch_setup),
+        OpaqueFunction(function=launch_setup, kwargs={'suspended_stance_test': suspended_stance_test}),
     ])
+
+
+def generate_launch_description():
+    return make_launch_description()

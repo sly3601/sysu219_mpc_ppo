@@ -9,14 +9,15 @@ Tested environment:
   * ROS2 Humble
 
 ### Build Command
-```bash
-cd ~/sysu219_mpc_ppo/ros2_ws
-colcon build --packages-up-to keyboard_input
-```
+
+Use either full workspace build command in the [project README](../../../../../README.md#全局编译).
 
 ### Launch Command
+
+From the build directory, run:
+
 ```bash
-source ~/sysu219_mpc_ppo/ros2_ws/install/setup.bash
+source install/setup.bash
 ros2 run keyboard_input keyboard_input
 ```
 
@@ -25,7 +26,7 @@ ros2 run keyboard_input keyboard_input
 ### 1.1 Control Mode
 The keys map directly to the `command` field of `control_input_msgs/msg/Inputs`:
 
-When launched with `policy:=hybrid`, keys `3`, `4`, `5`, `6`, `7`, and `9` select PPO
+With the default Hybrid controller, keys `3`, `4`, `5`, `6`, `7`, and `9` select PPO
 policies from settled FIXEDSTAND. Key `3` selects the omnidirectional InEKF diagonal trot and key
 `4` selects the forward-walking InEKF baseline. These keys are ignored while trotting. Press `2` and wait for FIXEDSTAND
 before selecting another policy. The old assignments for these six keys have been removed.
@@ -36,7 +37,7 @@ before selecting another policy. The old assignments for these six keys have bee
 | 2 | 2 | Cycle the fixed poses: PRONE → DOWN → STAND → DOWN → STAND → ... |
 | 3–7, 9 | 3–7, 9 | Select the corresponding Hybrid PPO policy from settled FIXEDSTAND |
 | 8 | 8 | PRONE: from FIXED STAND it goes to DOWN first and then continues to PRONE automatically |
-| 0 | 10 | Reserved |
+| 0 | 10 | Enter or switch the single-point stance test when using a dedicated test launch |
 
 * Starting from PASSIVE, the first press of `2` goes to PRONE, then DOWN, then STAND, and afterwards
   `2` toggles between DOWN and STAND.
