@@ -48,8 +48,9 @@ std::shared_ptr<WaveGenerator> WaveGenerator::makeLowFrictionWalk() {
                                            Vec4(0.5, 0., 0.25, 0.75));  // FR, FL, RR, RL
 }
 
-std::shared_ptr<WaveGenerator> WaveGenerator::makeDiagonalTrot() {
-    return std::make_shared<WaveGenerator>(kDiagonalTrotPeriod, kDiagonalTrotStanceRatio,
+std::shared_ptr<WaveGenerator> WaveGenerator::makeDiagonalTrot(bool level) {
+    return std::make_shared<WaveGenerator>(level ? kLevelDiagonalTrotPeriod : kDiagonalTrotPeriod,
+                                           level ? kLevelDiagonalTrotStanceRatio : kDiagonalTrotStanceRatio,
                                            Vec4(0., 0.5, 0.5, 0.));  // FR, FL, RR, RL
 }
 

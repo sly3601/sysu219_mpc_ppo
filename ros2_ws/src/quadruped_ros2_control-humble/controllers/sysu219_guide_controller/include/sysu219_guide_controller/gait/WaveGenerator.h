@@ -25,6 +25,8 @@ public:
     static constexpr double kLegacyTrotStanceRatio = 2.0 / 3.0;
     static constexpr double kDiagonalTrotPeriod = 0.650;
     static constexpr double kDiagonalTrotStanceRatio = 0.5;
+    static constexpr double kLevelDiagonalTrotPeriod = 0.990;
+    static constexpr double kLevelDiagonalTrotStanceRatio = 0.660 / kLevelDiagonalTrotPeriod;
     static constexpr double kSlowWalkPeriod = 1.500;
     static constexpr double kSlowWalkStanceRatio = 1.175 / kSlowWalkPeriod;
     static constexpr double kLowFrictionWalkPeriod = 1.000;
@@ -39,7 +41,7 @@ public:
     WaveGenerator(double period, double st_ratio, const Vec4 &bias);
     static std::shared_ptr<WaveGenerator> makeSlowWalk();
     static std::shared_ptr<WaveGenerator> makeLowFrictionWalk();
-    static std::shared_ptr<WaveGenerator> makeDiagonalTrot();
+    static std::shared_ptr<WaveGenerator> makeDiagonalTrot(bool level = false);
 
     ~WaveGenerator() = default;
 

@@ -18,6 +18,8 @@ OMNI_WALK_POLICY_ID = "sysu219.omni_walk.wtw_history49x30.v1"
 LOW_FRICTION_WTW_POLICY_ID = "sysu219.omni_walk.wtw_history49x30.low_friction.v1"
 GENTLE_STOP_POLICY_ID = "sysu219.pure_hybrid_gait76.inekf_low_speed_walk.v1"
 DIAGONAL_STAND_POLICY_ID = "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v1"
+LEVEL_DIAGONAL_STAND_POLICY_ID = "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v2"
+DIAGONAL_STAND_POLICY_IDS = (DIAGONAL_STAND_POLICY_ID, LEVEL_DIAGONAL_STAND_POLICY_ID)
 MODEL_NAMES = {
     ODOMETRY_POLICY_ID: "pure_slow_walk_ppo",
     HISTORY_POLICY_ID: "pure_history_slow_walk_ppo",
@@ -26,6 +28,11 @@ MODEL_NAMES = {
 JOINTS = [f"{leg}_{kind}_joint" for kind in ("hip", "thigh", "calf") for leg in ("FL", "FR", "RL", "RR")]
 BOUNDS = {".*_hip_joint": [-0.638, 0.748], ".*_thigh_joint": [-0.623, 1.65], ".*_calf_joint": [-2.322, -0.888]}
 Q0 = [0.0] * 4 + [0.9] * 4 + [-1.53] * 2 + [-1.3] * 2
+LEVEL_Q0 = (
+    [0.0] * 4
+    + [0.899420240848] * 2 + [0.992370954531] * 2
+    + [-1.453994486517] * 2 + [-1.380859671511] * 2
+)
 POLICY_TERMS = [
     "base_ang_vel", "projected_gravity", "velocity_commands", "joint_pos", "joint_vel",
     "actions", "local_gait_reference", "odometry_linear_velocity", "pitch_target", "standing_yaw_error",
@@ -106,7 +113,7 @@ def actor_contract(contract_id, *, hold_swing_apex=True, diagonal_pitch_target_r
                 "allow_liftoff": "at least one swing remains before stop ends",
             },
         )
-    elif contract_id == DIAGONAL_STAND_POLICY_ID:
+    elif contract_id in DIAGONAL_STAND_POLICY_IDS:
         contract.update(
             command_abs_limits=[0.20, 0.20, 0.30],
             planar_command_norm_limit_m_s=0.20,
@@ -121,6 +128,9 @@ def actor_contract(contract_id, *, hold_swing_apex=True, diagonal_pitch_target_r
             heading_target="first post-entry IMU heading plus integrated raw yaw rate",
             stop_at_zero="finish active swing; zero clock, nominal feet and zero foot velocities after contact",
         )
+        if contract_id == LEVEL_DIAGONAL_STAND_POLICY_ID:
+            contract.update(q0_rad=LEVEL_Q0, period_s=0.990, stance_s=0.660, swing_s=0.330,
+                            phase_bias_s=[0.0, 0.495, 0.495, 0.0], pitch_target_rad=0.0)
         del contract["gait_reference_command_slew_m_s2"], contract["gait_reference_full_activity_speed_m_s"]
     return contract
 
@@ -314,18 +324,19 @@ def validate_actor_params(path, contract_id, yaml):
     if contract_id == GENTLE_STOP_POLICY_ID and key9_swing not in ("true", "false"):
         raise ValueError("The archived InEKF swing-profile flag must be boolean.")
     diagonal_pitch_rad = 0.0
-    if contract_id == DIAGONAL_STAND_POLICY_ID:
+    if contract_id in DIAGONAL_STAND_POLICY_IDS:
         fixed_pitch_rad = command.get("fixed_pitch_target_rad", "null")
         if fixed_pitch_rad != "null":
             diagonal_pitch_rad = float(fixed_pitch_rad)
-        if diagonal_pitch_rad not in (0.0, math.radians(-3.4)):
-            raise ValueError("The diagonal actor requires a supported fixed pitch target (0 or -3.4 degrees).")
+        allowed_pitch = (0.0,) if contract_id == LEVEL_DIAGONAL_STAND_POLICY_ID else (0.0, math.radians(-3.4))
+        if diagonal_pitch_rad not in allowed_pitch:
+            raise ValueError(f"Unexpected fixed pitch for {contract_id}: {diagonal_pitch_rad} rad.")
     contract = actor_contract(contract_id, hold_swing_apex=key9_swing != "true",
                               diagonal_pitch_target_rad=diagonal_pitch_rad)
     # Diagonal snapshots retain the zero-valued standing range when the fixed target overrides it.
-    range_pitch_rad = 0.0 if contract_id == DIAGONAL_STAND_POLICY_ID else contract["pitch_target_rad"]
+    range_pitch_rad = 0.0 if contract_id in DIAGONAL_STAND_POLICY_IDS else contract["pitch_target_rad"]
     required_flags = ("fixedstand_pitch", "fixedstand_heading")
-    if contract_id != DIAGONAL_STAND_POLICY_ID:
+    if contract_id not in DIAGONAL_STAND_POLICY_IDS:
         required_flags += ("walking", "single_leg_walk")
     if (any(command[field] != "true" for field in required_flags)
             or not command["class_type"].endswith("hybrid_gait_env_cfg:HybridTrotCommand")
@@ -335,11 +346,16 @@ def validate_actor_params(path, contract_id, yaml):
         raise ValueError("Unexpected slow-walk timing, target pitch, or 10 Hz velocity settings.")
     if contract_id == GENTLE_STOP_POLICY_ID:
         validate_gentle_stop_params(params, agent, env, contract)
-    elif contract_id == DIAGONAL_STAND_POLICY_ID:
+    elif contract_id in DIAGONAL_STAND_POLICY_IDS:
         validate_diagonal_stand_params(params, agent, env, contract)
     robot = env["scene"]["robot"]
-    q0 = robot["init_state"]["joint_pos"]
-    if [float(q0[joint]) for joint in JOINTS] != Q0:
+    q0 = [float(robot["init_state"]["joint_pos"][joint]) for joint in JOINTS]
+    if contract_id == LEVEL_DIAGONAL_STAND_POLICY_ID:
+        matches_nominal = all(math.isclose(actual, expected, rel_tol=0.0, abs_tol=1e-10)
+                              for actual, expected in zip(q0, contract["q0_rad"]))
+    else:
+        matches_nominal = q0 == contract["q0_rad"]
+    if not matches_nominal:
         raise ValueError("Expected FIXEDSTAND training joint offsets.")
     action = env["actions"]["joint_pos"]
     dt = float(env["sim"]["dt"])
@@ -389,7 +405,7 @@ def export_actor(path, exporter, torch, onnx, yaml, estimator_manifest, *, key3=
     checkpoint, checkpoint_sha = read_checkpoint(path, torch)
     infos = checkpoint.get("infos") or {}
     contract_id = infos.get("sysu219_policy_contract")
-    supported = (GENTLE_STOP_POLICY_ID, DIAGONAL_STAND_POLICY_ID) if key3 else (ODOMETRY_POLICY_ID, HISTORY_POLICY_ID)
+    supported = (GENTLE_STOP_POLICY_ID, *DIAGONAL_STAND_POLICY_IDS) if key3 else (ODOMETRY_POLICY_ID, HISTORY_POLICY_ID)
     if contract_id not in supported:
         raise ValueError(f"Checkpoint does not declare a supported slow-walk policy: {contract_id!r}")
     contract = validate_actor_params(path, contract_id, yaml)
@@ -606,7 +622,7 @@ def main():
     exporter = load_module(args.training_root / "ubuntu/training/export_mpc_policy.py", "_sysu219_actor_export")
     if args.slot == 3:
         contract_id = (args.actor.parent / "params" / "policy_contract.txt").read_text(encoding="utf-8").strip()
-        if contract_id in (GENTLE_STOP_POLICY_ID, DIAGONAL_STAND_POLICY_ID):
+        if contract_id in (GENTLE_STOP_POLICY_ID, *DIAGONAL_STAND_POLICY_IDS):
             data, manifest = export_actor(args.actor, exporter, torch, onnx, yaml, None, key3=True)
         else:
             data, manifest = export_omni_walk_actor(args.actor, args.training_root, torch, onnx, yaml)

@@ -31,6 +31,7 @@ public:
     bool acceptsMixedWalkCommand() const;
     bool usesOneSecondWalk() const;
     bool usesStandardTrot() const;
+    bool usesLevelStandardTrot() const;
     bool usesImmediateKeyRelease() const;
     const std::array<int, 4>& plannedContactPreview() const;
     double hybridLateralSpeedLimit() const;

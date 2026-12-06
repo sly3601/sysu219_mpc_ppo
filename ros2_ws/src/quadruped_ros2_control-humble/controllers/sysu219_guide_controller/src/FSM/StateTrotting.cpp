@@ -125,7 +125,7 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
                 continue;
             }
             if (slot->usesStandardTrot()) {
-                diagonal_slot_wave_ = WaveGenerator::makeDiagonalTrot();
+                diagonal_slot_wave_ = WaveGenerator::makeDiagonalTrot(slot->usesLevelStandardTrot());
             } else if (slot->usesOneSecondWalk()) {
                 low_friction_slot_wave_ = WaveGenerator::makeLowFrictionWalk();
             } else if (individual_clock && !slow_walk_slot_wave_) {

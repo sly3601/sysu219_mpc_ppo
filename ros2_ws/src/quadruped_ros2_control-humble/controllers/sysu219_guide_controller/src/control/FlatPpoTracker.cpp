@@ -39,6 +39,11 @@ constexpr std::array<double, 12> kFixedstandPose{
     0.90, 0.90, 0.90, 0.90,
     -1.53, -1.53, -1.30, -1.30,
 };
+constexpr std::array<double, 12> kLevelFixedstandPose{
+    0., 0., 0., 0.,
+    0.899420240848, 0.899420240848, 0.992370954531, 0.992370954531,
+    -1.453994486517, -1.453994486517, -1.380859671511, -1.380859671511,
+};
 constexpr double kRadiansPerDegree = 0.017453292519943295;
 constexpr double kTwoPi = 360.0 * kRadiansPerDegree;
 constexpr double kFixedstandStandingSpeed = 0.035;
@@ -78,6 +83,8 @@ constexpr char kStandardTrotId[] = "sysu219.pure_hybrid_gait76.fixedstand_standa
 constexpr char kStandardTrotContract[] = "010739c786224e8c8a8b699a4280f4c3b9f94456fda20ee8fe125c1682f98a3b";
 constexpr char kStandardTrotLowHeadContract[] = "639fa9a15aa424afaf7c9f53d93d37305b7f4fcf2bf602af7277a831fac77888";
 constexpr float kStandardTrotLowHeadPitchRad = -0.059341194567807204f;
+constexpr char kLevelStandardTrotId[] = "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v2";
+constexpr char kLevelStandardTrotContract[] = "97e4714e8dbd0d87692f1a7e57df4c81bf1ebefb7f18cb199d36d9e630d82862";
 constexpr char kHybridFilteredOdometryId[] = "sysu219.pure_hybrid_gait75.filtered_odom.v1";
 constexpr char kHybridFilteredOdometryContract[] = "40935967948bccd657c3cbdee7e6d9980e0d7d62d90ebadcdf581ac8dafce298";
 constexpr char kHybridXYHoldId[] = "sysu219.pure_hybrid_gait75.xy_hold.v1";
@@ -452,6 +459,7 @@ struct FlatPpoTracker::Impl {
     bool low_friction_wtw = false;
     bool gentle_stop_walk = false;
     bool standard_trot = false;
+    bool level_standard_trot = false;
     bool walk_heading_latched = false, history_comparison_valid = false;
     double walk_heading = 0., walk_requested_vx = 0.;
     std::array<float, 2> history_velocity{};
@@ -515,7 +523,8 @@ struct FlatPpoTracker::Impl {
         low_friction_wtw = key3 && contract == kLowFrictionWtwId;
         omni_wtw = key3 && (contract == kOmniWtwId || low_friction_wtw);
         gentle_stop_walk = key3 && contract == kGentleStopWalkId;
-        standard_trot = key3 && contract == kStandardTrotId;
+        level_standard_trot = key3 && contract == kLevelStandardTrotId;
+        standard_trot = level_standard_trot || (key3 && contract == kStandardTrotId);
         slow_walk = mode == Mode::HybridGait && (baseline_walk_file || history_walk_file || omni_wtw || gentle_stop_walk);
         history_slow_walk = slow_walk && history_walk_file;
         Ort::AllocatorWithDefaultOptions allocator;
@@ -534,6 +543,10 @@ struct FlatPpoTracker::Impl {
             policy.id = low_friction_wtw ? kLowFrictionWtwId : kOmniWtwId;
             policy.fingerprint = low_friction_wtw ? kLowFrictionWtwContract : kOmniWtwContract;
             policy.width = 0;  // The history tensor has its own shape and storage.
+        } else if (level_standard_trot) {
+            policy.id = kLevelStandardTrotId;
+            policy.fingerprint = kLevelStandardTrotContract;
+            policy.width = kSlowWalkWidth;
         } else if (standard_trot) {
             const bool low_head = fingerprint == kStandardTrotLowHeadContract;
             policy.id = kStandardTrotId;
@@ -576,8 +589,12 @@ struct FlatPpoTracker::Impl {
             sha.size() != 64 || sha.find_first_not_of("0123456789abcdef") != std::string::npos ||
             (mode == Mode::FlatMpc && sha != kFlatCheckpoint))
             throw std::runtime_error("Wrong SYSU219 deployment contract or checkpoint");
-        for (std::size_t j = 0; j < nominalPose.size(); ++j)
-            nominalPose[j] = (omni_wtw || hybrid_fixedstand_pitch) ? kFixedstandPose[j] : kPose[j / 4];
+        if (level_standard_trot) {
+            nominalPose = kLevelFixedstandPose;
+        } else {
+            for (std::size_t j = 0; j < nominalPose.size(); ++j)
+                nominalPose[j] = (omni_wtw || hybrid_fixedstand_pitch) ? kFixedstandPose[j] : kPose[j / 4];
+        }
         if (slow_walk && !acceptsMixedWalkCommand()) {
             const auto estimatorPath = path.parent_path() / "slow_walk_history_velocity_estimator.onnx";
             if (history_slow_walk || std::filesystem::exists(estimatorPath)) {
@@ -707,10 +724,12 @@ struct FlatPpoTracker::Impl {
             throw std::runtime_error("Invalid hybrid odometry");
         }
         if (hybrid && !started) {
-            const double period = usesOneSecondWalk() ? WaveGenerator::kLowFrictionWalkPeriod
+            const double period = level_standard_trot ? WaveGenerator::kLevelDiagonalTrotPeriod
+                : usesOneSecondWalk() ? WaveGenerator::kLowFrictionWalkPeriod
                 : slow_walk ? WaveGenerator::kSlowWalkPeriod
                 : equal_hybrid_phases ? WaveGenerator::kDiagonalTrotPeriod : WaveGenerator::kLegacyTrotPeriod;
-            const double stance_ratio = usesOneSecondWalk() ? WaveGenerator::kLowFrictionWalkStanceRatio
+            const double stance_ratio = level_standard_trot ? WaveGenerator::kLevelDiagonalTrotStanceRatio
+                : usesOneSecondWalk() ? WaveGenerator::kLowFrictionWalkStanceRatio
                 : slow_walk ? WaveGenerator::kSlowWalkStanceRatio
                 : equal_hybrid_phases ? WaveGenerator::kDiagonalTrotStanceRatio : WaveGenerator::kLegacyTrotStanceRatio;
             if (std::abs(hybrid->wave.getGaitPeriod() - period) > 1.e-12 ||
@@ -1091,6 +1110,7 @@ bool FlatPpoTracker::usesSlowWalk() const { return impl_ && impl_->slow_walk; }
 bool FlatPpoTracker::acceptsMixedWalkCommand() const { return impl_ && impl_->acceptsMixedWalkCommand(); }
 bool FlatPpoTracker::usesOneSecondWalk() const { return impl_ && impl_->usesOneSecondWalk(); }
 bool FlatPpoTracker::usesStandardTrot() const { return impl_ && impl_->standard_trot; }
+bool FlatPpoTracker::usesLevelStandardTrot() const { return impl_ && impl_->level_standard_trot; }
 bool FlatPpoTracker::usesImmediateKeyRelease() const { return impl_ && (impl_->gentle_stop_walk || impl_->standard_trot); }
 const std::array<int, 4>& FlatPpoTracker::plannedContactPreview() const {
     if (impl_->standard_trot) return impl_->standardTrotReference.previewContacts();
