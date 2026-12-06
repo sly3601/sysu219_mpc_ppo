@@ -45,7 +45,7 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def actor_contract(contract_id, *, hold_swing_apex=True):
+def actor_contract(contract_id, *, hold_swing_apex=True, diagonal_pitch_target_rad=0.0):
     history = contract_id == HISTORY_POLICY_ID
     contract = {
         "id": contract_id,
@@ -117,6 +117,7 @@ def actor_contract(contract_id, *, hold_swing_apex=True):
             phase_bias_s=[0.0, 0.325, 0.325, 0.0],
             gait_reference_swing_apex_hold_s=0.0,
             gait_reference_swing_lift_scale="binary per-leg activity latched at lift-off",
+            pitch_target_rad=diagonal_pitch_target_rad,
             heading_target="first post-entry IMU heading plus integrated raw yaw rate",
             stop_at_zero="finish active swing; zero clock, nominal feet and zero foot velocities after contact",
         )
@@ -279,9 +280,15 @@ def validate_diagonal_stand_params(params, agent, env, contract):
         "odometry_policy_filter_tau_s": 0.0,
         "policy_y_velocity_scale": 1.0,
     }
+    playback_pitch_rad = playback_command.get("fixed_pitch_target_rad")
+    if playback_pitch_rad is None:
+        playback_pitch_rad = 0.0
     if (not all(command[name] == "true" and playback_command[name] is True for name in enabled)
             or not all(command[name] == "false" and playback_command[name] is False for name in disabled)
             or any(float(command[name]) != value or playback_command[name] != value for name, value in required.items())
+            or type(playback_pitch_rad) not in (int, float)
+            or playback_pitch_rad != contract["pitch_target_rad"]
+            or playback_command["standing_pitch_range_rad"] != [0.0, 0.0]
             or float(command["omni_velocity_limits"][2]) != contract["command_abs_limits"][2]
             or playback_command["omni_velocity_limits"][2] != contract["command_abs_limits"][2]):
         raise ValueError("The InEKF archive does not match the stop-at-zero diagonal trot recipe.")
@@ -306,7 +313,16 @@ def validate_actor_params(path, contract_id, yaml):
     key9_swing = command.get("gait_key9_swing_tracking", "false")
     if contract_id == GENTLE_STOP_POLICY_ID and key9_swing not in ("true", "false"):
         raise ValueError("The archived InEKF swing-profile flag must be boolean.")
-    contract = actor_contract(contract_id, hold_swing_apex=key9_swing != "true")
+    diagonal_pitch_rad = 0.0
+    if contract_id == DIAGONAL_STAND_POLICY_ID:
+        fixed_pitch_rad = command.get("fixed_pitch_target_rad", "null")
+        if fixed_pitch_rad != "null":
+            diagonal_pitch_rad = float(fixed_pitch_rad)
+        if diagonal_pitch_rad not in (0.0, math.radians(-3.4)):
+            raise ValueError("The diagonal actor requires a supported fixed pitch target (0 or -3.4 degrees).")
+    contract = actor_contract(contract_id, hold_swing_apex=key9_swing != "true",
+                              diagonal_pitch_target_rad=diagonal_pitch_rad)
+    range_pitch_rad = 0.0 if contract_id == DIAGONAL_STAND_POLICY_ID else contract["pitch_target_rad"]
     required_flags = ("fixedstand_pitch", "fixedstand_heading")
     if contract_id != DIAGONAL_STAND_POLICY_ID:
         required_flags += ("walking", "single_leg_walk")
@@ -314,7 +330,7 @@ def validate_actor_params(path, contract_id, yaml):
             or not command["class_type"].endswith("hybrid_gait_env_cfg:HybridTrotCommand")
             or float(command["gait_stance_time_s"]) != contract["stance_s"]
             or float(command["odometry_velocity_filter_cutoff_hz"]) != 10.0
-            or list(map(float, command["standing_pitch_range_rad"])) != [contract["pitch_target_rad"]] * 2):
+            or list(map(float, command["standing_pitch_range_rad"])) != [range_pitch_rad] * 2):
         raise ValueError("Unexpected slow-walk timing, target pitch, or 10 Hz velocity settings.")
     if contract_id == GENTLE_STOP_POLICY_ID:
         validate_gentle_stop_params(params, agent, env, contract)

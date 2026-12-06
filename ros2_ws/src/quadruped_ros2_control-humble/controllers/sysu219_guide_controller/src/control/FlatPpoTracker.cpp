@@ -76,6 +76,8 @@ constexpr char kGentleStopWalkContract[] = "04837b7ad39a9907c8a1a3bd23b6938523c6
 constexpr char kGentleStopCosineContract[] = "98cd087f121537c2f69270ea8228c622cca6e246e7a213e14e172afcb11a5ffe";
 constexpr char kStandardTrotId[] = "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v1";
 constexpr char kStandardTrotContract[] = "010739c786224e8c8a8b699a4280f4c3b9f94456fda20ee8fe125c1682f98a3b";
+constexpr char kStandardTrotLowHeadContract[] = "639fa9a15aa424afaf7c9f53d93d37305b7f4fcf2bf602af7277a831fac77888";
+constexpr float kStandardTrotLowHeadPitchRad = -0.059341194567807204f;
 constexpr char kHybridFilteredOdometryId[] = "sysu219.pure_hybrid_gait75.filtered_odom.v1";
 constexpr char kHybridFilteredOdometryContract[] = "40935967948bccd657c3cbdee7e6d9980e0d7d62d90ebadcdf581ac8dafce298";
 constexpr char kHybridXYHoldId[] = "sysu219.pure_hybrid_gait75.xy_hold.v1";
@@ -92,7 +94,7 @@ constexpr std::size_t kHybridPositionWidth = kLocalGaitWidth + 3;
 constexpr std::size_t kHybridVelocityOnlyWidth = kLocalGaitWidth + 3;
 constexpr std::size_t kHybridFixedstandPitchWidth = kHybridVelocityOnlyWidth + 1;
 constexpr std::size_t kSlowWalkWidth = kHybridFixedstandPitchWidth + 1;
-static_assert(kLocalGaitWidth == 71 && kSlowWalkWidth == 76,
+static_assert(kLocalGaitWidth == 71 && kHybridVelocityOnlyWidth == 74 && kSlowWalkWidth == 76,
               "Slow walk must preserve the deployed policy velocity and heading columns");
 constexpr std::size_t kHybridFixedstandCycleMotionWidth = kHybridFixedstandPitchWidth + 4;
 constexpr std::size_t kHybridVelocityWidth = kHybridPositionWidth + 3;
@@ -463,6 +465,7 @@ struct FlatPpoTracker::Impl {
     std::array<float, 4> hybridOdometryFirstPole{}, hybridOdometrySecondPole{};
     std::array<float, 3> hybridFilteredVelocity{};
     double fixedstandPitchTarget = 0.;
+    float standardTrotPitchTarget = 0.f;
     StandingCycleMotion standingCycleMotion;
     PlanarOdometryHold planarHold;
     double transition, entryTolerance, entrySpeed, maxDt;
@@ -532,9 +535,11 @@ struct FlatPpoTracker::Impl {
             policy.fingerprint = low_friction_wtw ? kLowFrictionWtwContract : kOmniWtwContract;
             policy.width = 0;  // The history tensor has its own shape and storage.
         } else if (standard_trot) {
+            const bool low_head = fingerprint == kStandardTrotLowHeadContract;
             policy.id = kStandardTrotId;
-            policy.fingerprint = kStandardTrotContract;
+            policy.fingerprint = low_head ? kStandardTrotLowHeadContract : kStandardTrotContract;
             policy.width = kSlowWalkWidth;
+            standardTrotPitchTarget = low_head ? kStandardTrotLowHeadPitchRad : 0.f;
         } else if (gentle_stop_walk) {
             const bool continuous_cosine = fingerprint == kGentleStopCosineContract;
             policy.id = kGentleStopWalkId;
@@ -636,6 +641,7 @@ struct FlatPpoTracker::Impl {
     bool usesOneSecondWalk() const { return low_friction_wtw || gentle_stop_walk; }
 
     void infer() {
+        if (standard_trot) obs[kHybridVelocityOnlyWidth] = standardTrotPitchTarget;
         const std::array<const char*, 1> inputs{actorInputName()}, outputs{"actions"};
         session->Run(Ort::RunOptions{nullptr}, inputs.data(), &input, 1, outputs.data(), &output, 1);
         for (float a : raw) checked(a);
@@ -906,11 +912,9 @@ struct FlatPpoTracker::Impl {
                             hybridFilteredVelocity[i] += kHybridVelocityOnlyAlpha * (measured[i] - hybridFilteredVelocity[i]);
                     }
                     std::copy(hybridFilteredVelocity.begin(), hybridFilteredVelocity.end(), obs.begin() + kLocalGaitWidth);
-                    if (standard_trot) {
-                        obs[kHybridVelocityOnlyWidth] = 0.f;
-                    } else if (gentle_stop_walk) {
+                    if (gentle_stop_walk) {
                         obs[kHybridVelocityOnlyWidth] = static_cast<float>(-3.4 * kRadiansPerDegree);
-                    } else if (hybrid_fixedstand_pitch) {
+                    } else if (hybrid_fixedstand_pitch && !standard_trot) {
                         const bool standing = isFixedstandStandingCommand(bounded);
                         const double desiredPitch = standing && !slow_walk && !hybrid_fixedstand_cycle_motion
                             ? kFixedstandStandingPitch : 0.;
@@ -983,6 +987,11 @@ struct FlatPpoTracker::Impl {
         for (int64_t i = 0; i < policy.width; ++i) checked(obs[i]);
         if (inferenceDue) {
             infer();
+            if (standard_trot && !started) {
+                const double pitch = obs[kHybridVelocityOnlyWidth];
+                RCLCPP_INFO(io.node->get_logger(), "[PPO_TROTTING] key 3 obs[74] pitch target %.9f rad (%.2f deg)",
+                            pitch, pitch / kRadiansPerDegree);
+            }
             if (hybrid) {
                 previousHybridPolicyNs = hybrid->elapsed_ns;
                 nextHybridPolicyNs = (hybrid->elapsed_ns / kPolicyPeriodNs + 1) * kPolicyPeriodNs;

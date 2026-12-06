@@ -1,7 +1,7 @@
 {
-  "checkpoint": "model_250.pt",
-  "run": "2026-12-05_22-10-50",
-  "checkpoint_sha256": "79edae3300c5343ae470c1004ed7839c6b222c8dd24bceaa89161d572a413b15",
+  "checkpoint": "model_2100.pt",
+  "run": "2026-12-06_11-32-51",
+  "checkpoint_sha256": "bfe075676b33fa87c4a33c9bb1300a566c3ca9a7f2f729527ebf331a01f331dc",
   "contract": {
     "id": "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v1",
     "observation_width": 76,
@@ -125,15 +125,15 @@
     "gait_reference_command_filter_tau_s": 0.18,
     "gait_reference_swing_height_m": 0.07,
     "gait_reference_forward_bias_m": 0.0,
-    "pitch_target_rad": 0.0,
+    "pitch_target_rad": -0.059341194567807204,
     "heading_target": "first post-entry IMU heading plus integrated raw yaw rate",
     "planar_command_norm_limit_m_s": 0.2,
     "gait_reference_swing_apex_hold_s": 0.0,
     "gait_reference_swing_lift_scale": "binary per-leg activity latched at lift-off",
     "stop_at_zero": "finish active swing; zero clock, nominal feet and zero foot velocities after contact"
   },
-  "contract_sha256": "010739c786224e8c8a8b699a4280f4c3b9f94456fda20ee8fe125c1682f98a3b",
-  "onnx_sha256": "582bdcb6e201551ecc9d51d7db7f3b9ba74bbc33b262a3422bb8126150a5d8f5",
+  "contract_sha256": "639fa9a15aa424afaf7c9f53d93d37305b7f4fcf2bf602af7277a831fac77888",
+  "onnx_sha256": "28463484a69719ad477fc3b75627ea95ff9889526875637bf78ba319bf2514af",
   "onnx_reference_vs_torch_max_abs": 1.9073486328125e-06,
   "keyboard_slot": 3
 }
