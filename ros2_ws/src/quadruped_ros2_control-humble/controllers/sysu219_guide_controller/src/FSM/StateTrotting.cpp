@@ -29,7 +29,8 @@ constexpr std::size_t kYawArcSegments = 12;
 using VelocityMarker = visualization_msgs::msg::Marker;
 using VelocityMarkers = visualization_msgs::msg::MarkerArray;
 
-sysu219_guide_controller::BodyAttitudeTrim::Config readAttitudeTrimConfig(rclcpp_lifecycle::LifecycleNode& node) {
+sysu219_guide_controller::BodyAttitudeTrim::Config readAttitudeTrimConfig(
+        rclcpp_lifecycle::LifecycleNode& node, bool hardware) {
     sysu219_guide_controller::BodyAttitudeTrim::Config config;
     rcl_interfaces::msg::ParameterDescriptor descriptor;
     descriptor.dynamic_typing = true;  // YAML 可用 10 或 10.0。
@@ -57,6 +58,8 @@ sysu219_guide_controller::BodyAttitudeTrim::Config readAttitudeTrimConfig(rclcpp
     config.max_delta_force_n = read("max_delta_force_n", config.max_delta_force_n);
     config.max_delta_force_rate_n_per_s = read("max_delta_force_rate_n_per_s", config.max_delta_force_rate_n_per_s);
     config.max_effort_nm = read("max_effort_nm", config.max_effort_nm);
+    if (hardware)
+        config.max_effort_nm = std::min(config.max_effort_nm, read("hardware_max_effort_nm", 0.5));
     config.max_effort_rate_nm_per_s = read("max_effort_rate_nm_per_s", config.max_effort_rate_nm_per_s);
     return config;
 }
@@ -169,16 +172,17 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
         }
     }
     const auto trim_mode = interfaces.node->get_parameter("attitude_trim_mode").as_string();
-    attitude_trim_enabled_ = hybrid_gait_ && (trim_mode == "shadow" || trim_mode == "simulate") &&
+    const bool hardware_trim = components_.attitude_trim_hardware;
+    attitude_trim_enabled_ = hybrid_gait_ && (hardware_trim || trim_mode == "shadow" || trim_mode == "simulate") &&
         hybrid_trackers_.front() && hybrid_trackers_.front()->usesLevelStandardTrot();
     if (attitude_trim_enabled_) {
         try {
-            const auto config = readAttitudeTrimConfig(*interfaces.node);
+            const auto config = readAttitudeTrimConfig(*interfaces.node, hardware_trim);
             attitude_trim_ = sysu219_guide_controller::BodyAttitudeTrim(config);
             RCLCPP_INFO(interfaces.node->get_logger(),
-                "[ATTITUDE_TRIM] Kp roll/pitch/yaw: %.3f / %.3f / %.3f, Kd: %.3f / %.3f / %.3f",
+                "[ATTITUDE_TRIM] Kp roll/pitch/yaw: %.3f / %.3f / %.3f, Kd: %.3f / %.3f / %.3f, max FF: %.2f Nm",
                 config.attitude_kp.x(), config.attitude_kp.y(), config.attitude_kp.z(),
-                config.rate_kd.x(), config.rate_kd.y(), config.rate_kd.z());
+                config.rate_kd.x(), config.rate_kd.y(), config.rate_kd.z(), config.max_effort_nm);
         } catch (const std::exception& error) {
             attitude_trim_enabled_ = false;
             RCLCPP_ERROR(interfaces.node->get_logger(),
@@ -188,7 +192,7 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
     if (attitude_trim_enabled_) {
         attitude_trim_gazebo_ = interfaces.node->get_parameter("attitude_trim_gazebo").as_bool() &&
             interfaces.node->get_parameter("use_sim_time").as_bool();
-        attitude_trim_output_ = trim_mode == "simulate" && attitude_trim_gazebo_;
+        attitude_trim_output_ = hardware_trim || (trim_mode == "simulate" && attitude_trim_gazebo_);
         if (attitude_trim_gazebo_) {
             gazebo_trim_contacts_ = std::make_shared<realtime_tools::RealtimeBuffer<GazeboTrimContacts>>();
             gazebo_trim_subscription_ = interfaces.node->create_subscription<Reference>(
@@ -216,8 +220,20 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
             "observer_contact[4],truth_contact[4],omega_world[3],reference_yaw_rate,"
             "requested_moment[3],achieved_moment[3],roll_rad,pitch_rad,candidate_effort[12],"
             "observer_fz[4],yaw_rad,reference_yaw_rad; FR/FL/RR/RL";
-        RCLCPP_INFO(interfaces.node->get_logger(), "[ATTITUDE_TRIM] key 3 %s",
-                    attitude_trim_output_ ? "Gazebo effort enabled" : "shadow only");
+        const char* trim_description = hardware_trim ? "hardware effort enabled" :
+            attitude_trim_output_ ? "Gazebo effort enabled" : "shadow only";
+        RCLCPP_INFO(interfaces.node->get_logger(), "[ATTITUDE_TRIM] key 3 %s", trim_description);
+        if (hardware_trim) {
+            hardware_trim_first_effort_ = std::make_shared<std::atomic<double>>(0.0);
+            hardware_trim_report_ = interfaces.node->create_wall_timer(std::chrono::milliseconds(500),
+                [effort = hardware_trim_first_effort_, logger = interfaces.node->get_logger()] {
+                    const double peak = effort->load(std::memory_order_relaxed);
+                    if (peak > 0.0) {
+                        effort->store(-1.0, std::memory_order_relaxed);
+                        RCLCPP_INFO(logger, "[ATTITUDE_TRIM] 真机首帧非零补偿，关节前馈峰值 %.3f N·m", peak);
+                    }
+                });
+        }
     }
     motion_subscription_ = interfaces.node->create_subscription<control_input_msgs::msg::Inputs>(
         "/trotting_motion_input", rclcpp::QoS(1),
@@ -631,7 +647,7 @@ void StateTrotting::updateAttitudeTrim(double now, double dt, double yaw_rate) {
         now - truth.stamp_s <= 0.020 && start - truth.received_at <= std::chrono::milliseconds(30);
     Trim::Input input;
     input.dt_s = dt;
-    const bool pose_ready = active_tracker_->readAttitudeTrimInput(yaw_rate, input);
+    const bool pose_ready = active_tracker_->readAttitudeTrimInput(yaw_rate, components_.attitude_trim_hardware, input);
     const bool calculate = pose_ready && observer_ready && (!attitude_trim_gazebo_ || truth_ready) &&
         gait_elapsed_ns_ >= 500'000'000;
     if (calculate) {
@@ -657,8 +673,15 @@ void StateTrotting::updateAttitudeTrim(double now, double dt, double yaw_rate) {
         std::chrono::steady_clock::now() - start).count();
     const bool output_valid = attitude_trim_output_ && result.valid && compute_us <= 600.0;
     if (attitude_trim_output_) {
-        if (output_valid) active_tracker_->writeAttitudeTrimEffort(result.effort);
-        else active_tracker_->writeAttitudeTrimEffort(Trim::FeetMatrix::Zero());
+        if (output_valid) {
+            active_tracker_->writeAttitudeTrimEffort(result.effort);
+            if (hardware_trim_first_effort_ && hardware_trim_first_effort_->load(std::memory_order_relaxed) == 0.0) {
+                const double peak = result.effort.cwiseAbs().maxCoeff();
+                if (peak > 0.0) hardware_trim_first_effort_->store(peak, std::memory_order_relaxed);
+            }
+        } else {
+            active_tracker_->writeAttitudeTrimEffort(Trim::FeetMatrix::Zero());
+        }
     }
     if (compute_us > 600.0) attitude_trim_.reset();
     if (!attitude_trim_pub_->trylock()) return;
@@ -885,8 +908,13 @@ void StateTrotting::exit() {
 }
 
 FSMStateName StateTrotting::checkChange() {
-    if (ctrl_interfaces_.control_inputs_.command == 1 || (fault_ && !jointFeedbackValid()))
+    if (ctrl_interfaces_.control_inputs_.command == 1 || (fault_ && !jointFeedbackValid())) {
+        clearAttitudeTrim();
         return FSMStateName::PASSIVE;
-    if (ctrl_interfaces_.control_inputs_.command == 2 || fault_) return FSMStateName::FIXEDSTAND;
+    }
+    if (ctrl_interfaces_.control_inputs_.command == 2 || fault_) {
+        clearAttitudeTrim();
+        return FSMStateName::FIXEDSTAND;
+    }
     return FSMStateName::TROTTING;
 }

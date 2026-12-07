@@ -18,7 +18,7 @@ Gazebo 和真机都默认加载 Hybrid 策略并打开 RViz。Gazebo 优先使�
 
 右上角的 CPU 小窗显示四脚的世界竖直力 Fz（N），向上为正，负值显示为蓝色。趴下、站立和走动时都能看。估算使用电机反馈力矩，走动时会受腿部惯性影响。
 
-3 号机身微调的增益和限幅集中在[姿态微调调参表](ros2_ws/src/quadruped_ros2_control-humble/controllers/sysu219_guide_controller/launch/attitude_trim_tuning.yaml)。编译更新控制器后，每次改参数只需重启 Gazebo 姿态微调测试。
+3 号机身微调的增益和限幅集中在[姿态微调调参表](ros2_ws/src/quadruped_ros2_control-humble/controllers/sysu219_guide_controller/launch/attitude_trim_tuning.yaml)。普通真机启动后按 `3` 可试，单关节额外前馈初值上限为 0.5 N·m。对照原 3 号时，把表里的 `hardware_enabled` 改为 `false` 后重启。
 
 ### 单点防倒限位测试
 

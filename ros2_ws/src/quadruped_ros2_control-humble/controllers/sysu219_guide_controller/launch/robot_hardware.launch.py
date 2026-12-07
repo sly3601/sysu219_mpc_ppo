@@ -104,6 +104,8 @@ def launch_setup(context, *, suspended_stance_test=False):
     # Match the original 500 Hz hardware read/write loop. The spawner applies
     # the policy override to the guide only, which runs at 250 Hz.
     guide_parameters = [*hardware_parameters, str(config / policy_config)]
+    if kind == 'hybrid' and not suspended_stance_test:
+        guide_parameters.append(str(Path(__file__).resolve().with_name('attitude_trim_tuning.yaml')))
     if suspended_stance_test:
         if kind != 'hybrid':
             raise RuntimeError('单点防倒限位测试需要 Hybrid 控制器。')

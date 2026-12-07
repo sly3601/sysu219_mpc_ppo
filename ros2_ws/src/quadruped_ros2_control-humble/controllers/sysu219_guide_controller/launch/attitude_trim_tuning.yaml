@@ -1,9 +1,14 @@
 # 3 号策略 · 250 Hz 机身姿态微调调参表
-# Gazebo 的只记录和补偿输出测试都读这份文件，修改后重启测试生效。
+# 真机 3 号和 Gazebo 姿态微调测试都读这份文件，修改后重启生效。
 # 这些是机身姿态层的参数，关节电机 PD 另有配置。
 sysu219_guide_controller:
   ros__parameters:
     attitude_trim:
+      # 普通真机启动时，3 号允许输出前馈微调。改成 false 可恢复原 3 号对照。
+      hardware_enabled: true
+      # 首轮真机单关节额外前馈上限，N·m。同时受下方通用上限与电机总力矩余量限制。
+      hardware_max_effort_nm: 0.5
+
       # P 看角度偏差，D 看角速度偏差。某轴填 0 可关闭该轴对应的反馈项。
       kp_roll: 14.0     # 横滚回正，N·m/rad
       kp_pitch: 14.0    # 俯仰回正，N·m/rad

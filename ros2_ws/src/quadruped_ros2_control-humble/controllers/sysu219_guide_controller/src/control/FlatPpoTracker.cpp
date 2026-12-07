@@ -1207,7 +1207,7 @@ bool FlatPpoTracker::stepHybrid(double dt, const Eigen::Vector3d& cmd, const Eig
     }
 }
 
-bool FlatPpoTracker::readAttitudeTrimInput(double yaw_rate,
+bool FlatPpoTracker::readAttitudeTrimInput(double yaw_rate, bool hardware,
         sysu219_guide_controller::BodyAttitudeTrim::Input& input) const {
     if (!ready() || !impl_->level_standard_trot || !impl_->walk_heading_latched) return false;
     const auto& imu = impl_->imu;
@@ -1227,9 +1227,12 @@ bool FlatPpoTracker::readAttitudeTrimInput(double yaw_rate,
             const auto& joint = impl_->joints[4 * axis + kTrimLegToActor[leg]];
             const double speed = joint.dq->get_value();
             const auto [lower, upper] = ppoEffortBounds(speed);
-            foot.effort_lower(axis) = lower;
-            foot.effort_upper(axis) = upper;
-            foot.pd_effort(axis) = joint.kp->get_value() * (joint.pos->get_value() - joint.q->get_value()) +
+            const double kp = joint.kp->get_value();
+            // 真机给 MIT 编码误差和下个控制周期的位置变化留出余量。
+            const double reserve = hardware ? 1.0 + kp * std::abs(speed) * kControllerPeriod : 0.0;
+            foot.effort_lower(axis) = std::min(0.0, lower + reserve);
+            foot.effort_upper(axis) = std::max(0.0, upper - reserve);
+            foot.pd_effort(axis) = kp * (joint.pos->get_value() - joint.q->get_value()) +
                 joint.kd->get_value() * (joint.vel->get_value() - speed);
         }
     }

@@ -5,6 +5,7 @@
 #ifndef QUADRUPEDCONTROLLER_H
 #define QUADRUPEDCONTROLLER_H
 
+#include <cstdint>
 #include <controller_interface/controller_interface.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
@@ -154,6 +155,8 @@ namespace sysu219_guide_controller {
         std::shared_ptr<ShadowInEKF> shadow_inekf_;
         std::shared_ptr<ContactShadowInEKF> contact_shadow_inekf_;
         bool attitude_trim_observe_ = false;
+        std::int64_t attitude_trim_last_stale_ns_ = 0;
+        bool attitudeTrimHardwareFeedbackFresh(double steady_s) const;
         std::string odometry_source_ = "inekf";
         bool last_odometry_ready_ = false;
         bool gazebo_stand_only_ = false;

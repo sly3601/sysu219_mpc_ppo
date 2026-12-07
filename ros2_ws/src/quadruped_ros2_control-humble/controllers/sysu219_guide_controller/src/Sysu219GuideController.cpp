@@ -19,6 +19,7 @@
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 
@@ -65,7 +66,8 @@ namespace sysu219_guide_controller
     {
         // 诊断接口可选：真机导出hw_debug，Gazebo或旧硬件缺失时也不增加必需接口。
         // 激活时仍按原来的完整名称及顺序绑定控制所用的关节和IMU接口。
-        if (legacyStatesEnabled() && quadruped_debug::Csv_DebugMode) return {config_type::ALL, {}};
+        if (ctrl_component_.attitude_trim_hardware || (legacyStatesEnabled() && quadruped_debug::Csv_DebugMode))
+            return {config_type::ALL, {}};
         controller_interface::InterfaceConfiguration conf = {config_type::INDIVIDUAL, {}};
 
         conf.names.reserve(joint_names_.size() * state_interface_types_.size());
@@ -83,6 +85,23 @@ namespace sysu219_guide_controller
         }
 
         return conf;
+    }
+
+    bool Sysu219GuideController::attitudeTrimHardwareFeedbackFresh(double steady_s) const
+    {
+        using Interface = hardware_interface::LoanedStateInterface;
+        const auto fresh = [steady_s](const Interface* sequence, const Interface* receipt, const Interface* running) {
+            if (!sequence || !receipt || !running || running->get_value() != 1.0) return false;
+            const double count = sequence->get_value();
+            const double age_s = steady_s - receipt->get_value();
+            return std::isfinite(count) && count > 0.0 && age_s >= 0.0 && age_s <= 0.020;
+        };
+        const auto& imu = ctrl_interfaces_.imu_debug_state_interfaces_;
+        // hw_debug 的诊断字段由 on_activate 按名称绑定。
+        if (!imu[11] || imu[11]->get_value() != 1.0 || !fresh(imu[0], imu[1], imu[10])) return false;
+        for (const auto& motor : ctrl_interfaces_.motor_debug_state_interfaces_)
+            if (!fresh(motor[3], motor[4], motor[5])) return false;
+        return true;
     }
 
     bool Sysu219GuideController::updateEstimatedState(const rclcpp::Time& time, const rclcpp::Duration& period)
@@ -106,9 +125,16 @@ namespace sysu219_guide_controller
             shadow_inekf_->submit(time, period, ctrl_interfaces_, *ctrl_component_.wave_generator_,
                                   *ctrl_component_.estimator_, fixed_prior);
 #ifdef SYSU219_ENABLE_CONTACT_SHADOW
+        bool trim_feedback_fresh = true;
+        if (ctrl_component_.attitude_trim_hardware) {
+            const auto steady = std::chrono::steady_clock::now().time_since_epoch();
+            trim_feedback_fresh = attitudeTrimHardwareFeedbackFresh(std::chrono::duration<double>(steady).count());
+            if (!trim_feedback_fresh)
+                attitude_trim_last_stale_ns_ = std::chrono::duration_cast<std::chrono::nanoseconds>(steady).count();
+        }
         if (contact_shadow_inekf_)
             contact_shadow_inekf_->submit(time, period, ctrl_interfaces_, *ctrl_component_.wave_generator_,
-                *ctrl_component_.estimator_, fixed_prior, last_odometry_ready_);
+                *ctrl_component_.estimator_, fixed_prior, last_odometry_ready_ && trim_feedback_fresh);
 #endif
         bool odometry_ready = ctrl_component_.odometry_mode == 0;
         ctrl_component_.contact_observation_ready = false;
@@ -121,10 +147,11 @@ namespace sysu219_guide_controller
                 ctrl_component_.contact_observation_ready = contact_shadow_inekf_->controlContact(
                     time, ctrl_component_.contact_observation);
         }
-        if (attitude_trim_observe_ && odometry_ready && contact_shadow_inekf_ &&
+        if (attitude_trim_observe_ && trim_feedback_fresh && odometry_ready && contact_shadow_inekf_ &&
             current_state_ == state_list_.trotting) {
+            auto& contact = ctrl_component_.attitude_trim_contact;
             ctrl_component_.attitude_trim_contact_ready = contact_shadow_inekf_->shadowContact(
-                time, ctrl_component_.attitude_trim_contact);
+                time, contact) && contact.steady_ns > attitude_trim_last_stale_ns_;
         }
 #endif
         last_odometry_ready_ = odometry_ready;
@@ -483,6 +510,7 @@ namespace sysu219_guide_controller
             auto_declare<bool>("suspended_stance_test_enabled", false);
             auto_declare<std::string>("attitude_trim_mode", "off");
             auto_declare<bool>("attitude_trim_gazebo", false);
+            auto_declare<bool>("attitude_trim.hardware_enabled", false);
             auto_declare<bool>("shadow_inekf_enabled", true);
 #ifdef SYSU219_ENABLE_CONTACT_SHADOW
             auto_declare<std::string>("odometry_source", "inekf");
@@ -655,10 +683,18 @@ namespace sysu219_guide_controller
             }
         }
         contact_shadow_inekf_.reset();
+        ctrl_component_.attitude_trim_hardware = false;
+        attitude_trim_observe_ = false;
+        attitude_trim_last_stale_ns_ = 0;
 #ifdef SYSU219_ENABLE_CONTACT_SHADOW
         try {
             const auto trim_mode = get_node()->get_parameter("attitude_trim_mode").as_string();
-            attitude_trim_observe_ = hybrid_gait_ppo_ && (trim_mode == "shadow" || trim_mode == "simulate");
+            ctrl_component_.attitude_trim_hardware = hybrid_gait_ppo_ && hybrid_profile.empty() &&
+                command_prefix_.empty() && !get_node()->get_parameter("use_sim_time").as_bool() &&
+                !get_node()->get_parameter("suspended_stance_test_enabled").as_bool() &&
+                get_node()->get_parameter("attitude_trim.hardware_enabled").as_bool();
+            attitude_trim_observe_ = hybrid_gait_ppo_ &&
+                (ctrl_component_.attitude_trim_hardware || trim_mode == "shadow" || trim_mode == "simulate");
             const bool contact_shadow_enabled = get_node()->get_parameter("contact_shadow_inekf_enabled").as_bool();
             if (!local_gait_ppo_ && (ctrl_component_.odometry_mode == 2 ||
                 contact_shadow_enabled || attitude_trim_observe_)) {
@@ -809,6 +845,8 @@ namespace sysu219_guide_controller
             for (size_t field = 0; field < TrottingDebug::imu_debug_fields.size(); ++field)
                 if (name == std::string("imu.") + TrottingDebug::imu_debug_fields[field])
                     ctrl_interfaces_.imu_debug_state_interfaces_[field] = &interface;
+            if (ctrl_component_.attitude_trim_hardware && name == "imu.source_valid")
+                ctrl_interfaces_.imu_debug_state_interfaces_[11] = &interface;
         }
 
         if (legacyStatesEnabled() && quadruped_debug::Csv_DebugMode) {

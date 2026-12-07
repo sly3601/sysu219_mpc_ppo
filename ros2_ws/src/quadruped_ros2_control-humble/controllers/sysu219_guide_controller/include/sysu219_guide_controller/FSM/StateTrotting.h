@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -107,6 +108,8 @@ private:
     std::shared_ptr<realtime_tools::RealtimeBuffer<GazeboTrimContacts>> gazebo_trim_contacts_;
     rclcpp::Subscription<Reference>::SharedPtr gazebo_trim_subscription_;
     std::unique_ptr<realtime_tools::RealtimePublisher<Reference>> attitude_trim_pub_;
+    std::shared_ptr<std::atomic<double>> hardware_trim_first_effort_;
+    rclcpp::TimerBase::SharedPtr hardware_trim_report_;
     std::unique_ptr<quadruped_controller::FootMarkerPublisher> markers_;
     unsigned marker_tick_ = 0;
     sysu219_guide_controller::ContactCoordinator coordinator_;
