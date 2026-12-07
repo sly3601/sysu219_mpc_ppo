@@ -14,11 +14,11 @@ sysu219_guide_controller:
       kp_pitch: 14.0    # 俯仰回正，N·m/rad
       kp_yaw: 10.0      # 偏航回正，N·m/rad
       kd_roll: 1.5      # 横滚阻尼，N·m·s/rad
-      kd_pitch: 1.5     # 俯仰阻尼，N·m·s/rad
-      kd_yaw: 1.0       # 偏航阻尼，调左右摆头看这一项，N·m·s/rad
+      kd_pitch: 3.5     # 俯仰阻尼，N·m·s/rad
+      kd_yaw: 3.0       # 偏航阻尼，调左右摆头看这一项，N·m·s/rad
 
       # 三轴请求力矩合量上限，N·m。
-      max_moment_nm: 2.0
+      max_moment_nm: 4.0
       # 分配足底反力时的摩擦系数。当前测试地面为 0.35，以下取值留出余量。
       friction: 0.28
       # 加上补偿后，参与分配的承重脚应保留的最小向上反力，N。
