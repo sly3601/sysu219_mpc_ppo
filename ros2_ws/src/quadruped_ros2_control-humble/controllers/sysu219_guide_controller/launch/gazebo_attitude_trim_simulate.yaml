@@ -1,0 +1,4 @@
+sysu219_guide_controller:
+  ros__parameters:
+    attitude_trim_mode: simulate
+    attitude_trim_gazebo: true

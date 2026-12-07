@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sysu219_guide_controller/control/SmoothGaitReference.h"
+#include "sysu219_guide_controller/control/BodyAttitudeTrim.hpp"
 
 #include <Eigen/Core>
 #include <array>
@@ -33,6 +34,9 @@ public:
     bool usesStandardTrot() const;
     bool usesLevelStandardTrot() const;
     bool usesImmediateKeyRelease() const;
+    bool readAttitudeTrimInput(double yaw_rate,
+        sysu219_guide_controller::BodyAttitudeTrim::Input& input) const;
+    void writeAttitudeTrimEffort(const sysu219_guide_controller::BodyAttitudeTrim::FeetMatrix& effort);
     const std::array<int, 4>& plannedContactPreview() const;
     double hybridLateralSpeedLimit() const;
     void reset();

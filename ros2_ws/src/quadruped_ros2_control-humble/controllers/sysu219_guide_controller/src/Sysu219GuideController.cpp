@@ -87,6 +87,7 @@ namespace sysu219_guide_controller
 
     bool Sysu219GuideController::updateEstimatedState(const rclcpp::Time& time, const rclcpp::Duration& period)
     {
+        ctrl_component_.attitude_trim_contact_ready = false;
         ctrl_component_.robot_model_->update();
         if (state_list_.suspendedStance && current_state_ == state_list_.suspendedStance) {
             // The test raises a diagonal pair. Do not feed a false four-foot stance to either backend.
@@ -119,6 +120,11 @@ namespace sysu219_guide_controller
             if (odometry_ready)
                 ctrl_component_.contact_observation_ready = contact_shadow_inekf_->controlContact(
                     time, ctrl_component_.contact_observation);
+        }
+        if (attitude_trim_observe_ && odometry_ready && contact_shadow_inekf_ &&
+            current_state_ == state_list_.trotting) {
+            ctrl_component_.attitude_trim_contact_ready = contact_shadow_inekf_->shadowContact(
+                time, ctrl_component_.attitude_trim_contact);
         }
 #endif
         last_odometry_ready_ = odometry_ready;
@@ -475,6 +481,8 @@ namespace sysu219_guide_controller
             base_name_ = auto_declare<std::string>("base_name", base_name_);
             auto_declare<bool>("gazebo_com_visualization", false);
             auto_declare<bool>("suspended_stance_test_enabled", false);
+            auto_declare<std::string>("attitude_trim_mode", "off");
+            auto_declare<bool>("attitude_trim_gazebo", false);
             auto_declare<bool>("shadow_inekf_enabled", true);
 #ifdef SYSU219_ENABLE_CONTACT_SHADOW
             auto_declare<std::string>("odometry_source", "inekf");
@@ -649,15 +657,21 @@ namespace sysu219_guide_controller
         contact_shadow_inekf_.reset();
 #ifdef SYSU219_ENABLE_CONTACT_SHADOW
         try {
+            const auto trim_mode = get_node()->get_parameter("attitude_trim_mode").as_string();
+            attitude_trim_observe_ = hybrid_gait_ppo_ && (trim_mode == "shadow" || trim_mode == "simulate");
+            const bool contact_shadow_enabled = get_node()->get_parameter("contact_shadow_inekf_enabled").as_bool();
             if (!local_gait_ppo_ && (ctrl_component_.odometry_mode == 2 ||
-                get_node()->get_parameter("contact_shadow_inekf_enabled").as_bool())) {
+                contact_shadow_enabled || attitude_trim_observe_)) {
                 ContactShadowInEKF::Settings settings;
                 settings.serve_odometry = ctrl_component_.odometry_mode == 2;
+                settings.serve_contact_snapshot = attitude_trim_observe_;
+                settings.contact_snapshot_only = attitude_trim_observe_ && !contact_shadow_enabled && !settings.serve_odometry;
                 settings.force_on_N = get_node()->get_parameter("contact_shadow_force_on_N").as_double();
                 settings.force_off_N = get_node()->get_parameter("contact_shadow_force_off_N").as_double();
                 settings.confirm_on_s = get_node()->get_parameter("contact_shadow_confirm_on_s").as_double();
                 settings.confirm_off_s = get_node()->get_parameter("contact_shadow_confirm_off_s").as_double();
-                settings.write_csv = get_node()->get_parameter("contact_shadow_write_csv").as_bool();
+                settings.write_csv = !settings.contact_snapshot_only &&
+                    get_node()->get_parameter("contact_shadow_write_csv").as_bool();
                 contact_shadow_inekf_ = std::make_shared<ContactShadowInEKF>(
                     joint_names_, feet_names_, base_name_, imu_name_, settings);
             }

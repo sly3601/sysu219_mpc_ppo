@@ -89,7 +89,8 @@ public:
                 const std::vector<std::string>& foot_names,
                 const std::string& base_name, const std::string& imu_name,
                 std::shared_ptr<ContactObserver> contact_observer = nullptr,
-                bool allow_contact_control = false);
+                bool allow_contact_control = false, bool serve_contact_snapshot = false,
+                bool contact_snapshot_only = false);
     ~ShadowInEKF();
     ShadowInEKF(const ShadowInEKF&) = delete;
     ShadowInEKF& operator=(const ShadowInEKF&) = delete;
@@ -107,6 +108,8 @@ public:
     ControlDebug debugControl() const noexcept;
     // 只读已接受的控制结果；不另取后台新帧，避免状态与接触来自不同时间。
     bool controlContact(const rclcpp::Time& time, ContactObservation& observation) const noexcept;
+    // 主控制线程读取独立接触队列。不修改 Estimator，不进行动态分配或阻塞等待。
+    bool shadowContact(const rclcpp::Time& time, ContactObservation& observation) noexcept;
 
 private:
     class Impl;

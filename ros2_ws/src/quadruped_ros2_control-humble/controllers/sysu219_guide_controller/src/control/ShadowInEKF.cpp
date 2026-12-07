@@ -118,6 +118,8 @@ class ShadowInEKF::Impl final {
     static constexpr int kTheta = 0, kVel = 3, kPos = 6, kGyroBias = 21, kAccelBias = 24;
     static constexpr double kPi = 3.14159265358979323846;
     static constexpr std::size_t kQueueSize = 64;
+    static constexpr std::size_t kContactQueueSize = 8;
+    static constexpr std::int64_t kContactMaxAgeNs = 20000000;
     static_assert(std::atomic<std::size_t>::is_always_lock_free,
                   "Shadow snapshots require lock-free queue indices");
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free,
@@ -165,12 +167,17 @@ public:
     Impl(const std::vector<std::string>& joint_names,
                 const std::vector<std::string>& foot_names,
                 const std::string& base_name, const std::string& imu_name,
-                std::shared_ptr<ContactObserver> contact_observer, bool allow_contact_control)
+                std::shared_ptr<ContactObserver> contact_observer, bool allow_contact_control,
+                bool serve_contact_snapshot, bool contact_snapshot_only)
         : joint_names_(joint_names), foot_names_(foot_names),
           base_name_(base_name), imu_name_(imu_name), contact_observer_(std::move(contact_observer)),
-          control_enabled_(!contact_observer_ || allow_contact_control) {
+          control_enabled_(!contact_observer_ || allow_contact_control),
+          serve_contact_snapshot_(serve_contact_snapshot), contact_snapshot_only_(contact_snapshot_only) {
         if (joint_names_.size() != 12 || foot_names_.size() != 4)
             throw std::runtime_error("shadow InEKF requires 12 named joints and four named feet");
+        if ((serve_contact_snapshot_ && !contact_observer_) ||
+            (contact_snapshot_only_ && (!serve_contact_snapshot_ || control_enabled_)))
+            throw std::invalid_argument("contact-only worker requires a shadow contact observer");
         rclcpp::NodeOptions options;
         options.use_global_arguments(false).start_parameter_services(false)
                .start_parameter_event_publisher(false);
@@ -429,7 +436,33 @@ public:
         return true;
     }
 
+    bool shadowContact(const rclcpp::Time& time, ContactObservation& observation) noexcept {
+        if (!serve_contact_snapshot_) return false;
+        const auto session = session_.load(std::memory_order_acquire);
+        for (std::size_t count = 0; count < kContactQueueSize; ++count) {
+            const auto read = contact_read_.load(std::memory_order_relaxed);
+            if (read == contact_write_.load(std::memory_order_acquire)) break;
+            if (contact_results_[read].session == session) latest_contact_ = contact_results_[read];
+            contact_read_.store((read + 1) % kContactQueueSize, std::memory_order_release);
+        }
+        if (session == 0 || latest_contact_.session != session || guardFaulted(session) ||
+            !accepting_.load(std::memory_order_acquire) ||
+            !model_ready_.load(std::memory_order_acquire) ||
+            !contact_snapshot_ready_.load(std::memory_order_acquire) ||
+            latest_contact_.epoch != control_epoch_.load(std::memory_order_acquire)) return false;
+        const auto elapsed = time.nanoseconds() - latest_contact_.observation.stamp_ns;
+        const auto age = steadyNanoseconds() - latest_contact_.observation.steady_ns;
+        if (elapsed < 0 || elapsed > kContactMaxAgeNs || age < 0 || age > kContactMaxAgeNs) return false;
+        observation = latest_contact_.observation;
+        return true;
+    }
+
 private:
+    struct ContactResult {
+        std::uint64_t session = 0, epoch = 0;
+        ContactObservation observation;
+    };
+
     struct ControlResult {
         std::int64_t stamp_ns = 0, steady_ns = 0;
         std::uint64_t session = 0, epoch = 0;
@@ -526,6 +559,23 @@ private:
         }
         result_write_.store(next, std::memory_order_release);
         control_ready_.store(true, std::memory_order_release);
+    }
+    void writeShadowContact(const Snapshot& s) {
+        if (!s.reference_ready) {
+            contact_snapshot_ready_.store(false, std::memory_order_release);
+            return;
+        }
+        const auto write = contact_write_.load(std::memory_order_relaxed);
+        const auto next = (write + 1) % kContactQueueSize;
+        if (next == contact_read_.load(std::memory_order_acquire)) return;
+        auto& result = contact_results_[write];
+        result.session = s.session;
+        result.epoch = control_epoch_.load(std::memory_order_relaxed);
+        contact_observer_->readObservation(result.observation);
+        result.observation.stamp_ns = s.stamp_ns;
+        result.observation.steady_ns = s.steady_ns;
+        contact_write_.store(next, std::memory_order_release);
+        contact_snapshot_ready_.store(true, std::memory_order_release);
     }
     struct LegKinematics {
         KDL::Chain chain;
@@ -727,6 +777,7 @@ private:
     void resetFilter() {
         if (ever_initialized_) latchGuardFault(worker_session_, 3);
         control_ready_.store(false, std::memory_order_release);
+        contact_snapshot_ready_.store(false, std::memory_order_release);
         control_epoch_.fetch_add(1, std::memory_order_acq_rel);
         initialized_ = false;
         last_stamp_ = -1.0; static_since_ = -1.0;
@@ -834,6 +885,7 @@ private:
         if (!std::isfinite(now) || s.stamp_ns < 0) return;
         if (guardFaulted(s.session)) {
             control_ready_.store(false, std::memory_order_release);
+            contact_snapshot_ready_.store(false, std::memory_order_release);
             publishStatusIfDue(s, now, "FAULT / JUMP GUARD code=" +
                 std::to_string(guard_fault_code_.load(std::memory_order_relaxed)) +
                 " / REACTIVATE REQUIRED (1=correction,2=output,3=reset,4=numerical)" +
@@ -845,6 +897,8 @@ private:
         Eigen::Quaterniond attitude(s.imu[0], s.imu[1], s.imu[2], s.imu[3]);
         if (!attitude.coeffs().allFinite() || attitude.norm() < 0.8 || attitude.norm() > 1.2) {
             control_ready_.store(false, std::memory_order_release);
+            contact_snapshot_ready_.store(false, std::memory_order_release);
+            if (contact_snapshot_only_ && last_stamp_ >= 0.0) resetFilter();
             ++invalid_;
             publishStatusIfDue(s, now, "WAITING FOR VALID IMU QUATERNION");
             return;
@@ -856,8 +910,14 @@ private:
         if (!gyro_.allFinite() || !accel_.allFinite() || gyro_.norm() > 30.0 || accel_.norm() > 200.0 ||
             !readKinematics(s)) {
             control_ready_.store(false, std::memory_order_release);
+            contact_snapshot_ready_.store(false, std::memory_order_release);
+            if (contact_snapshot_only_ && last_stamp_ >= 0.0) resetFilter();
             ++invalid_;
             publishStatusIfDue(s, now, "INVALID IMU OR JOINT STATE: check sensor inputs");
+            return;
+        }
+        if (contact_snapshot_only_ && !s.reference_ready) {
+            if (last_stamp_ >= 0.0) resetFilter();
             return;
         }
         if (last_stamp_ >= 0.0 && (now < last_stamp_ || now - last_stamp_ > tune_.max_gap)) {
@@ -866,6 +926,16 @@ private:
         if (last_stamp_ >= 0.0 && now == last_stamp_) return; // 仿真暂停时不重复积分
         const double dt = last_stamp_ >= 0.0 ? now - last_stamp_ : 0.0;
         last_stamp_ = now;
+        if (contact_snapshot_only_) {
+            auto sample = contactSample(s, dt);
+            sample.position = sample.reference_position;
+            sample.velocity = sample.reference_velocity;
+            auto contact = sample.planned_contact;
+            auto phase = sample.phase;
+            contact_observer_->update(sample, contact, phase);
+            writeShadowContact(s);
+            return;
+        }
         sample_dt_ = dt;
         correction_rejected_this_sample_ = correction_accepted_this_sample_ = false;
         attitude_attempted_this_sample_ = attitude_accepted_this_sample_ = false;
@@ -928,11 +998,13 @@ private:
                 now - correction_bad_since_ >= tune_.jump_fault_time) {
                 latchGuardFault(s.session, 1);
                 control_ready_.store(false, std::memory_order_release);
+                contact_snapshot_ready_.store(false, std::memory_order_release);
                 return;
             }
             // 以传感器处理频率回传状态，放在可能等待 DDS 的低频可视化发布之前。
             // 数值不变只作诊断，不据此拒绝完全静止的合法仿真或量化传感器数据。
             if (control_enabled_) writeControlResult(s);
+            if (serve_contact_snapshot_) writeShadowContact(s);
         }
         if (contact_observer_) {
             contact_sample.stationary_quality = stationary_quality_;
@@ -1483,6 +1555,7 @@ private:
     std::string base_name_, imu_name_;
     const std::shared_ptr<ContactObserver> contact_observer_;
     const bool control_enabled_;
+    const bool serve_contact_snapshot_, contact_snapshot_only_;
     std::array<std::size_t, 12> q_indices_{}, qd_indices_{}, tau_indices_{};
     std::array<std::size_t, 10> imu_indices_{};
     std::array<Snapshot, kQueueSize> queue_{};
@@ -1503,6 +1576,10 @@ private:
     alignas(64) std::atomic<std::size_t> result_write_{0}, result_read_{0};
     std::atomic<std::uint64_t> control_epoch_{0};
     std::atomic<bool> control_ready_{false};
+    std::array<ContactResult, kContactQueueSize> contact_results_{};
+    ContactResult latest_contact_; // 仅控制线程访问。
+    alignas(64) std::atomic<std::size_t> contact_write_{0}, contact_read_{0};
+    std::atomic<bool> contact_snapshot_ready_{false};
     std::atomic<std::uint64_t> session_{0}, dropped_{0};
     std::atomic<bool> accepting_{false}, running_{true}, model_ready_{false}, description_pending_{false};
     std::mutex description_mutex_;
@@ -1555,9 +1632,11 @@ private:
 ShadowInEKF::ShadowInEKF(const std::vector<std::string>& joint_names,
                          const std::vector<std::string>& foot_names,
                          const std::string& base_name, const std::string& imu_name,
-                         std::shared_ptr<ContactObserver> contact_observer, bool allow_contact_control)
+                         std::shared_ptr<ContactObserver> contact_observer, bool allow_contact_control,
+                         bool serve_contact_snapshot, bool contact_snapshot_only)
     : impl_(std::make_unique<Impl>(joint_names, foot_names, base_name, imu_name,
-                                 std::move(contact_observer), allow_contact_control)) {}
+                                 std::move(contact_observer), allow_contact_control,
+                                 serve_contact_snapshot, contact_snapshot_only)) {}
 
 ShadowInEKF::~ShadowInEKF() = default;
 
@@ -1578,6 +1657,9 @@ bool ShadowInEKF::selectForControl(const rclcpp::Time& time, Estimator& estimato
 ShadowInEKF::ControlDebug ShadowInEKF::debugControl() const noexcept { return impl_->debugControl(); }
 bool ShadowInEKF::controlContact(const rclcpp::Time& time, ContactObservation& observation) const noexcept {
     return impl_->controlContact(time, observation);
+}
+bool ShadowInEKF::shadowContact(const rclcpp::Time& time, ContactObservation& observation) noexcept {
+    return impl_->shadowContact(time, observation);
 }
 
 } // 命名空间 sysu219_guide_controller

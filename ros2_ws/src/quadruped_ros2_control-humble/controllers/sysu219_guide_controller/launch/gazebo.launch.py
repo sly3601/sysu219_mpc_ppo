@@ -144,7 +144,6 @@ def launch_setup(context, *, suspended_stance_test=False):
     package_description = context.launch_configurations['pkg_description']
     init_height = context.launch_configurations['height']
     com_history_seconds = float(context.launch_configurations['com_history_seconds'])
-    software_rendering = context.launch_configurations['software_rendering'] == 'true'
 
     pkg_path = os.path.join(get_package_share_directory(package_description))
     leg_pd_prefix = get_package_prefix('leg_pd_controller')
@@ -170,6 +169,7 @@ def launch_setup(context, *, suspended_stance_test=False):
 
     policy = context.launch_configurations['policy']
     suspended = suspended_stance_test or context.launch_configurations['suspended_stance_test'] == 'true'
+    attitude_trim = context.launch_configurations['attitude_trim']
     if suspended and policy != 'hybrid':
         raise RuntimeError('吊装测试需要 policy:=hybrid')
     guide_policy_args = []
@@ -220,6 +220,19 @@ def launch_setup(context, *, suspended_stance_test=False):
         ros = ET.SubElement(plugin, 'ros')
         ET.SubElement(ros, 'namespace').text = '/gazebo'
         diagnostics_status = '[PHYSICS_DEBUG] plugin available; enabled by Csv_DebugMode'
+    if attitude_trim != 'off':
+        if policy != 'hybrid' or suspended:
+            raise RuntimeError('姿态微调仅适用于普通 Hybrid Gazebo 中的 3 号策略。')
+        plugin_path = Path(physics_debug_path).with_name('libsysu219_gazebo_trim_contact.so')
+        if not plugin_path.is_file():
+            raise RuntimeError('当前安装缺少姿态微调 Gazebo 接触插件。')
+        gazebo = ET.SubElement(root, 'gazebo')
+        ET.SubElement(gazebo, 'plugin', filename=str(plugin_path), name='sysu219_gazebo_trim_contact')
+        launch_dir = Path(__file__).resolve().parent
+        guide_policy_args.extend([
+            '--param-file', str(launch_dir / 'attitude_trim_tuning.yaml'),
+            '--param-file', str(launch_dir / f'gazebo_attitude_trim_{attitude_trim}.yaml'),
+        ])
     robot_description = ET.tostring(root, encoding='unicode')
     spawn_source = ['-topic', 'robot_description']
     suspended_cleanup = []
@@ -315,6 +328,11 @@ def launch_setup(context, *, suspended_stance_test=False):
             return [LogInfo(msg='Gazebo 启动复位完成：已执行一次 Reset Model Poses。')]
         return [LogInfo(msg=f'Gazebo 启动复位失败（退出码 {event.returncode}），请查看复位服务输出。')]
 
+    glx = runpy.run_path(str(Path(__file__).resolve().with_name('gazebo_glx.py')))
+    plugin_libraries = prepend_env_value('LD_LIBRARY_PATH', os.path.join(leg_pd_prefix, 'lib'))
+    render_environment, render_message = glx['select_renderer'](
+        context.launch_configurations['software_rendering'], plugin_libraries)
+    process_environment = {'LD_LIBRARY_PATH': plugin_libraries, **render_environment}
     return [
         *suspended_cleanup,
         *([LogInfo(msg='跳过未安装的附加 Gazebo 话题发布器：' + ', '.join(missing)
@@ -327,14 +345,8 @@ def launch_setup(context, *, suspended_stance_test=False):
             prepend_env_value('AMENT_PREFIX_PATH', leg_pd_prefix),
         ),
 
-        SetEnvironmentVariable(
-            'LD_LIBRARY_PATH',
-            prepend_env_value('LD_LIBRARY_PATH', os.path.join(leg_pd_prefix, 'lib')),
-        ),
-        *([
-            SetEnvironmentVariable('LIBGL_ALWAYS_SOFTWARE', '1'),
-            SetEnvironmentVariable('__GLX_VENDOR_LIBRARY_NAME', 'mesa'),
-        ] if software_rendering else []),
+        LogInfo(msg=render_message),
+        *(SetEnvironmentVariable(name, value) for name, value in process_environment.items()),
 
         rviz,
         *([com_visualizer] if policy in ('flat', 'tracking') and 'libgazebo_ros_p3d.so' not in missing else []),
@@ -403,13 +415,15 @@ def make_launch_description(*, suspended_stance_test=False):
                 description='SYSU219 gait PPO, hybrid PPO with InEKF, standing check or MPC-backed PPO'),
             height,
             DeclareLaunchArgument(
-                'software_rendering', default_value='true', choices=['true', 'false'],
-                description='Use Mesa software rendering for Gazebo and RViz in this launch',
+                'software_rendering', default_value='auto', choices=['auto', 'true', 'false'],
+                description='Prefer system GLX by default; use Mesa fallback only when needed',
             ),
             DeclareLaunchArgument(
                 'suspended_stance_test', default_value='false', choices=['true', 'false'],
                 description='Enable the grounded stance test with an overhead tilt stop',
             ),
+            DeclareLaunchArgument('attitude_trim', default_value='off', choices=['off', 'shadow', 'simulate'],
+                                  description='Key 3 attitude trim experiment, Gazebo only'),
             *monitor['cpu_monitor_actions'](),
             DeclareLaunchArgument(
                 'com_history_seconds', default_value='10.0',

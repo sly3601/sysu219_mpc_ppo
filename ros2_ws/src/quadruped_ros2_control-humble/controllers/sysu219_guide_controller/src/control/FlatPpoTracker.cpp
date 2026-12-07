@@ -33,6 +33,13 @@ const float kHybridOdometryAlpha = static_cast<float>(-std::expm1(-kPeriod / kHy
 constexpr float kHybridVelocityOnlyAlpha = 0.6726238018f;  // 10 Hz digital cutoff at 50 Hz.
 constexpr std::array<const char*, 4> kLegs{"FL", "FR", "RL", "RR"};  // Isaac articulation order
 constexpr std::array<const char*, 3> kKinds{"hip", "thigh", "calf"};
+// Index of each FR/FL/RR/RL leg in the actor's FL/FR/RL/RR ordering.
+constexpr std::array<std::size_t, 4> kTrimLegToActor{1, 0, 3, 2};
+
+std::array<double, 2> ppoEffortBounds(double speed) {
+    return {std::clamp(200. * (-1. - speed / 22.), -100., 0.),
+            std::clamp(200. * ( 1. - speed / 22.), 0., 100.)};
+}
 constexpr std::array<double, 3> kPose{0., 0.67, -1.30}, kKp{285., 265., 265.};
 constexpr std::array<double, 12> kFixedstandPose{
     0., 0., 0., 0.,
@@ -1047,8 +1054,7 @@ struct FlatPpoTracker::Impl {
             // Preserve the held joint goal. Scale both PD gains only if the
             // estimated joint effort would exceed the URDF or training speed curve.
             // Beyond no-load speed the motor may brake, but cannot drive further.
-            const double lo = std::clamp(200. * (-1. - dq[j] / 22.), -100., 0.);
-            const double hi = std::clamp(200. * (1. - dq[j] / 22.), 0., 100.);
+            const auto [lo, hi] = ppoEffortBounds(dq[j]);
             const double scale = tau == 0. ? 1. : std::clamp(tau, lo, hi) / tau;
             commands[j] = {checked(pos), checked(kp * scale), checked(kd * scale)};
         }
@@ -1199,4 +1205,40 @@ bool FlatPpoTracker::stepHybrid(double dt, const Eigen::Vector3d& cmd, const Eig
         RCLCPP_ERROR(impl_->io.node->get_logger(), "Hybrid PPO actuator fault: %s", e.what());
         return false;
     }
+}
+
+bool FlatPpoTracker::readAttitudeTrimInput(double yaw_rate,
+        sysu219_guide_controller::BodyAttitudeTrim::Input& input) const {
+    if (!ready() || !impl_->level_standard_trot || !impl_->walk_heading_latched) return false;
+    const auto& imu = impl_->imu;
+    const Eigen::Quaterniond attitude(imu[0]->get_value(), imu[1]->get_value(),
+                                      imu[2]->get_value(), imu[3]->get_value());
+    const Eigen::Vector3d gyro(imu[4]->get_value(), imu[5]->get_value(), imu[6]->get_value());
+    if (!attitude.coeffs().allFinite() || attitude.norm() < 0.5 || attitude.norm() > 1.5 ||
+        !gyro.allFinite() || !std::isfinite(yaw_rate)) return false;
+    input.body_to_world = attitude.normalized().toRotationMatrix();
+    input.reference_to_world = (Eigen::AngleAxisd(impl_->walk_heading, Eigen::Vector3d::UnitZ()) *
+        Eigen::AngleAxisd(impl_->standardTrotPitchTarget, Eigen::Vector3d::UnitY())).toRotationMatrix();
+    input.angular_velocity_world = input.body_to_world * gyro;
+    input.reference_angular_velocity_world.z() = std::clamp(yaw_rate, -0.3, 0.3);
+    for (std::size_t leg = 0; leg < input.feet.size(); ++leg) {
+        auto& foot = input.feet[leg];
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const auto& joint = impl_->joints[4 * axis + kTrimLegToActor[leg]];
+            const double speed = joint.dq->get_value();
+            const auto [lower, upper] = ppoEffortBounds(speed);
+            foot.effort_lower(axis) = lower;
+            foot.effort_upper(axis) = upper;
+            foot.pd_effort(axis) = joint.kp->get_value() * (joint.pos->get_value() - joint.q->get_value()) +
+                joint.kd->get_value() * (joint.vel->get_value() - speed);
+        }
+    }
+    return true;
+}
+
+void FlatPpoTracker::writeAttitudeTrimEffort(
+        const sysu219_guide_controller::BodyAttitudeTrim::FeetMatrix& effort) {
+    for (std::size_t leg = 0; leg < kTrimLegToActor.size(); ++leg)
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            impl_->joints[4 * axis + kTrimLegToActor[leg]].effort->set_value(effort(axis, leg));
 }

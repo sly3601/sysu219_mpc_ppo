@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <control_input_msgs/msg/inputs.hpp>
+#include <kdl/jacobian.hpp>
 #include <realtime_tools/realtime_buffer.hpp>
 #include <realtime_tools/realtime_publisher.hpp>
 #include <std_msgs/msg/empty.hpp>
@@ -63,6 +64,11 @@ private:
         Eigen::Vector2d velocity = Eigen::Vector2d::Zero();
         double yaw_rate = 0.0;
     };
+    struct GazeboTrimContacts {
+        double stamp_s = -1.0;
+        std::chrono::steady_clock::time_point received_at{};
+        std::array<int, 4> contact{};
+    };
     using Reference = std_msgs::msg::Float64MultiArray;
     Vec3 requestedVelocityBody() const;
     void updateMotion(double dt);
@@ -75,6 +81,8 @@ private:
     void publishVelocityMarkers(const rclcpp::Time& time, const Vec3& position, const Vec3& raw_velocity,
                                 double yaw, double gait_period_s);
     void publishReference(double now, const Vec34& feet_body);
+    void updateAttitudeTrim(double now, double dt, double yaw_rate);
+    void clearAttitudeTrim();
     void fail(const char* reason);
 
     CtrlComponent& components_;
@@ -93,6 +101,12 @@ private:
     std::shared_ptr<WaveGenerator>* swapped_slot_wave_ = nullptr;
     FlatPpoTracker* active_tracker_;
     int selected_key_ = 0;
+    sysu219_guide_controller::BodyAttitudeTrim attitude_trim_;
+    bool attitude_trim_enabled_ = false, attitude_trim_output_ = false, attitude_trim_gazebo_ = false;
+    KDL::Jacobian attitude_trim_jacobian_{3};
+    std::shared_ptr<realtime_tools::RealtimeBuffer<GazeboTrimContacts>> gazebo_trim_contacts_;
+    rclcpp::Subscription<Reference>::SharedPtr gazebo_trim_subscription_;
+    std::unique_ptr<realtime_tools::RealtimePublisher<Reference>> attitude_trim_pub_;
     std::unique_ptr<quadruped_controller::FootMarkerPublisher> markers_;
     unsigned marker_tick_ = 0;
     sysu219_guide_controller::ContactCoordinator coordinator_;
