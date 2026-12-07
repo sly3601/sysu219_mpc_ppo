@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Passively record short zero-command hardware trots after a policy enters."""
+"""Record short hardware holds and summarize attitude trim during straight walking."""
 
 from bisect import bisect_right
+from collections import Counter
 from datetime import datetime
 import math
 from pathlib import Path
@@ -14,7 +15,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Empty
+from std_msgs.msg import Empty, Float64MultiArray
 from tf2_msgs.msg import TFMessage
 
 
@@ -30,10 +31,96 @@ JOINTS = tuple(f"{leg}_{joint}" for leg in ("FL", "FR", "RL", "RR")
                for joint in ("hip", "thigh", "calf"))
 HEADER = ("t_since_policy_s", "phase_approx", "inekf_x_cm", "inekf_y_cm", "pitch_deg", "stamp_skew_ms",
           *(f"{prefix}_{joint}_deg" for prefix in ("target", "actual") for joint in JOINTS))
+TRIM_BLOCK_REASONS = (
+    "状态无效", "承重脚不足", "摩擦或关节余量不足", "换脚", "支撑几何退化", "上一帧不再可行", "零输出",
+)
 
 
 def stamp_ns(msg):
     return msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+
+
+class ForwardTrimSummary:
+    """Summarize the first short stretch of a steady forward command in the terminal."""
+
+    def __init__(self):
+        self.level = None
+        self.steady_since = self.last_motion = 0.0
+        self.done = False
+        self.clear_samples()
+
+    def clear_samples(self):
+        self.first_sample = self.last_sample = 0.0
+        self.count = self.active = 0
+        self.requested = [0.0] * 3
+        self.allocated = [0.0] * 3
+        self.peak_effort = 0.0
+        self.blocked = Counter()
+
+    def on_motion(self, msg, now):
+        # The v2 policy uses the keyboard's held axes to stop as soon as a key is released.
+        tagged = (msg.command & ~0b111) == 0x100
+        forward_only = (msg.command & 0b111) == 0b001 if tagged else (
+            abs(msg.lx) <= 0.01 and abs(msg.rx) <= 0.01)
+        if not forward_only or not math.isfinite(msg.ly) or msg.ly <= 0.01:
+            self.finish()
+            return
+        if self.level is None or (not self.done and abs(msg.ly - self.level) > 0.03):
+            self.level = msg.ly
+            self.steady_since = now
+            self.clear_samples()
+        self.last_motion = now
+
+    def on_trim(self, data, now):
+        if self.level is None or self.done or len(data) < 47:
+            return
+        if now - self.last_motion > ACTIVE_GAP_S:
+            self.finish()
+            return
+        if now - self.steady_since < START_DELAY_S:
+            return
+        if self.count == 0:
+            self.first_sample = now
+        self.last_sample = now
+        self.count += 1
+        for axis in range(3):
+            self.requested[axis] = max(self.requested[axis], abs(data[21 + axis]))
+            self.allocated[axis] = max(self.allocated[axis], abs(data[24 + axis]))
+        effort = max(map(abs, data[29:41])) if data[5] == 1 else 0.0
+        self.peak_effort = max(self.peak_effort, effort)
+        if effort > 0.0:
+            self.active += 1
+        elif data[3] != 1:
+            self.blocked["接触估计未就绪"] += 1
+        elif data[2] > 600.0:
+            self.blocked["超时"] += 1
+        else:
+            status = int(data[6])
+            reason = TRIM_BLOCK_REASONS[status] if 0 <= status < len(TRIM_BLOCK_REASONS) else "未知状态"
+            self.blocked[reason] += 1
+        if now - self.first_sample >= 2.0:
+            self.report()
+            self.done = True
+
+    def report(self):
+        if not self.count:
+            return
+        request = "/".join(f"{value:.2f}" for value in self.requested)
+        allocation = "/".join(f"{value:.2f}" for value in self.allocated)
+        common_block = ", ".join(f"{reason} {count}帧" for reason, count in self.blocked.most_common(2)) or "无"
+        print(f"[PPO_TRIM_FORWARD] 前进 {self.last_sample - self.first_sample:.1f}s，"
+              f"非零前馈 {self.active}/{self.count}帧，关节峰值 {self.peak_effort:.3f} N·m，"
+              f"机身力矩峰值 横滚/俯仰/偏航 请求 {request}、分配 {allocation} N·m，"
+              f"主要归零原因 {common_block}", flush=True)
+
+    def finish(self):
+        if self.level is None:
+            return
+        if not self.done:
+            self.report()
+        self.level = None
+        self.done = False
+        self.clear_samples()
 
 
 class HoldCapture(Node):
@@ -46,6 +133,7 @@ class HoldCapture(Node):
         self.joints = {}
         self.next_sample = 0
         self.rows = []
+        self.forward_trim = ForwardTrimSummary()
         qos = qos_profile_sensor_data
         self.create_subscription(Inputs, "/control_input", self.on_control, 10)
         self.create_subscription(TFMessage, "/tf", self.on_tf, qos)
@@ -55,11 +143,13 @@ class HoldCapture(Node):
                                  lambda msg: self.on_joints(msg, "actual"), qos)
         self.create_subscription(Empty, "/trotting_active", self.on_active, qos)
         self.create_subscription(Inputs, "/trotting_motion_input", self.on_motion, qos)
+        self.create_subscription(Float64MultiArray, "/sysu219/attitude_trim", self.on_trim, qos)
         self.create_timer(0.02, self.record)
 
     def on_control(self, msg):
         if msg.command in (1, 2):
             self.finish()
+            self.forward_trim.finish()
 
     def on_tf(self, msg):
         now = time.monotonic()
@@ -99,8 +189,13 @@ class HoldCapture(Node):
         self.last_active = now
 
     def on_motion(self, msg):
+        now = time.monotonic()
+        self.forward_trim.on_motion(msg, now)
         if any(math.isfinite(axis) and axis != 0 for axis in (msg.ly, msg.rx)):
-            self.motion_at = time.monotonic()
+            self.motion_at = now
+
+    def on_trim(self, msg):
+        self.forward_trim.on_trim(msg.data, time.monotonic())
 
     def finish(self):
         rows, self.rows = self.rows, []
@@ -180,6 +275,7 @@ def main():
         pass
     finally:
         node.finish()
+        node.forward_trim.finish()
         node.destroy_node()
         rclpy.try_shutdown()
 
