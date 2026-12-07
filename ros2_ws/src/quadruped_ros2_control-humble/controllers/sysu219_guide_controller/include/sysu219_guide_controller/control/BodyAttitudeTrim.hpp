@@ -9,6 +9,7 @@ namespace sysu219_guide_controller {
 class BodyAttitudeTrim {
 public:
     using FeetMatrix = Eigen::Matrix<double, 3, 4>;
+    using Gains = std::array<double, 6>;  // Kp roll/pitch/yaw, then Kd roll/pitch/yaw.
 
     struct Config {
         Eigen::Vector3d attitude_kp{14.0, 14.0, 10.0};  // N m/rad, in reference body axes
@@ -67,6 +68,7 @@ public:
 
     BodyAttitudeTrim() = default;
     explicit BodyAttitudeTrim(const Config& config);
+    void setGains(const Gains& gains);
     Result step(const Input& input);
     void reset();
 

@@ -1,6 +1,7 @@
-"""Start the optional desktop monitor independently of the controllers."""
+"""Start optional desktop tools independently of the controllers."""
 
 import os
+import sys
 from pathlib import Path
 
 from ament_index_python.packages import get_package_prefix
@@ -18,6 +19,24 @@ def cpu_monitor_actions():
     return [ExecuteProcess(
         cmd=[str(executable), '--workspace', str(workspace), '--launch-pid', str(os.getpid())],
         name='sysu219_cpu_monitor',
+        output='log',
+        sigterm_timeout='2',
+        sigkill_timeout='2',
+    )]
+
+
+def attitude_trim_tuner_actions():
+    if not os.environ.get('DISPLAY'):
+        return []
+    package = 'sysu219_guide_controller'
+    script = Path(__file__).resolve().parents[1] / 'scripts' / 'tune_attitude_trim.py'
+    if not script.is_file():
+        script = Path(get_package_prefix(package)) / 'lib' / package / 'tune_attitude_trim.py'
+    if not script.is_file():
+        return []
+    return [ExecuteProcess(
+        cmd=[sys.executable, str(script)],
+        name='sysu219_attitude_trim_tuner',
         output='log',
         sigterm_timeout='2',
         sigkill_timeout='2',

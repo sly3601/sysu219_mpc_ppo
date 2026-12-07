@@ -9,6 +9,7 @@
 #include <utility>
 #include <geometry_msgs/msg/point.hpp>
 #include <rcl_interfaces/msg/parameter_descriptor.hpp>
+#include <rcl_interfaces/msg/parameter_type.hpp>
 #include <rclcpp/create_publisher.hpp>
 
 #include "sysu219_guide_controller/common/mathTools.h"
@@ -28,6 +29,17 @@ constexpr std::size_t kVelocityLabelCapacity = 160;
 constexpr std::size_t kYawArcSegments = 12;
 using VelocityMarker = visualization_msgs::msg::Marker;
 using VelocityMarkers = visualization_msgs::msg::MarkerArray;
+using Trim = sysu219_guide_controller::BodyAttitudeTrim;
+constexpr std::array<const char*, 6> kTrimGainNames{
+    "attitude_trim.kp_roll", "attitude_trim.kp_pitch", "attitude_trim.kp_yaw",
+    "attitude_trim.kd_roll", "attitude_trim.kd_pitch", "attitude_trim.kd_yaw",
+};
+constexpr auto kDoubleParameter = rcl_interfaces::msg::ParameterType::PARAMETER_DOUBLE;
+
+std::size_t trimGainIndex(const std::string& name) {
+    const auto found = std::find(kTrimGainNames.begin(), kTrimGainNames.end(), name);
+    return static_cast<std::size_t>(found - kTrimGainNames.begin());
+}
 
 sysu219_guide_controller::BodyAttitudeTrim::Config readAttitudeTrimConfig(
         rclcpp_lifecycle::LifecycleNode& node) {
@@ -176,7 +188,8 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
     if (attitude_trim_enabled_) {
         try {
             const auto config = readAttitudeTrimConfig(*interfaces.node);
-            attitude_trim_ = sysu219_guide_controller::BodyAttitudeTrim(config);
+            attitude_trim_ = Trim(config);
+            setupAttitudeTrimTuning(config);
             RCLCPP_INFO(interfaces.node->get_logger(),
                 "[ATTITUDE_TRIM] Kp roll/pitch/yaw: %.3f / %.3f / %.3f, Kd: %.3f / %.3f / %.3f, max FF: %.2f Nm",
                 config.attitude_kp.x(), config.attitude_kp.y(), config.attitude_kp.z(),
@@ -634,9 +647,71 @@ void StateTrotting::run(const rclcpp::Time& time, const rclcpp::Duration& period
     }
 }
 
+void StateTrotting::setupAttitudeTrimTuning(const Trim::Config& config) {
+    applied_trim_gains_ = {
+        config.attitude_kp.x(), config.attitude_kp.y(), config.attitude_kp.z(),
+        config.rate_kd.x(), config.rate_kd.y(), config.rate_kd.z(),
+    };
+    auto& node = *ctrl_interfaces_.node;
+    using GetGains = rcl_interfaces::srv::GetParameters;
+    using SetGains = rcl_interfaces::srv::SetParametersAtomically;
+    try {
+        auto buffer = std::make_shared<realtime_tools::RealtimeBuffer<Trim::Gains>>(applied_trim_gains_);
+        // The two service callbacks share the node's default mutually exclusive group.
+        auto get_gains = node.create_service<GetGains>("~/attitude_trim/get_gains",
+            [buffer](const std::shared_ptr<GetGains::Request> request, std::shared_ptr<GetGains::Response> response) {
+                const auto gains = *buffer->readFromNonRT();
+                response->values.resize(request->names.size());
+                for (std::size_t i = 0; i < request->names.size(); ++i) {
+                    const auto index = trimGainIndex(request->names[i]);
+                    if (index < gains.size()) {
+                        response->values[i].type = kDoubleParameter;
+                        response->values[i].double_value = gains[index];
+                    }
+                }
+            });
+        auto set_gains = node.create_service<SetGains>("~/attitude_trim/set_gains",
+            [buffer](const std::shared_ptr<SetGains::Request> request, std::shared_ptr<SetGains::Response> response) {
+                if (request->parameters.size() != kTrimGainNames.size()) {
+                    response->result.reason = "请同时提交六项姿态增益";
+                    return;
+                }
+                Trim::Gains gains{};
+                std::array<bool, kTrimGainNames.size()> seen{};
+                for (const auto& parameter : request->parameters) {
+                    const auto index = trimGainIndex(parameter.name);
+                    if (index == gains.size()) {
+                        response->result.reason = "未知姿态增益 " + parameter.name;
+                        return;
+                    }
+                    const double value = parameter.value.double_value;
+                    if (seen[index] || parameter.value.type != kDoubleParameter ||
+                        !std::isfinite(value) || value < 0.0) {
+                        response->result.reason = "增益必须唯一且为有限非负数 " + parameter.name;
+                        return;
+                    }
+                    seen[index] = true;
+                    gains[index] = value;
+                }
+                buffer->writeFromNonRT(gains);
+                response->result.successful = true;
+            });
+        attitude_trim_gains_ = std::move(buffer);
+        get_trim_gains_ = std::move(get_gains);
+        set_trim_gains_ = std::move(set_gains);
+    } catch (const std::exception& error) {
+        RCLCPP_WARN(node.get_logger(), "[ATTITUDE_TRIM] online tuning unavailable: %s", error.what());
+    }
+}
+
 void StateTrotting::updateAttitudeTrim(double now, double dt, double yaw_rate) {
-    namespace trim = sysu219_guide_controller;
-    using Trim = trim::BodyAttitudeTrim;
+    if (attitude_trim_gains_) {
+        const auto& gains = *attitude_trim_gains_->readFromRT();
+        if (gains != applied_trim_gains_) {
+            attitude_trim_.setGains(gains);
+            applied_trim_gains_ = gains;
+        }
+    }
     const auto start = std::chrono::steady_clock::now();
     const auto& observed = components_.attitude_trim_contact;
     const bool observer_ready = components_.attitude_trim_contact_ready;

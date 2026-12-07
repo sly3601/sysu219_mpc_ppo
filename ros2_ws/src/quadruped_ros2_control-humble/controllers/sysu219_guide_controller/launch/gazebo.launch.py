@@ -169,7 +169,11 @@ def launch_setup(context, *, suspended_stance_test=False):
 
     policy = context.launch_configurations['policy']
     suspended = suspended_stance_test or context.launch_configurations['suspended_stance_test'] == 'true'
-    attitude_trim = context.launch_configurations['attitude_trim']
+    trim_setting = context.launch_configurations['attitude_trim']
+    supports_trim = policy == 'hybrid' and not suspended
+    attitude_trim = trim_setting
+    if trim_setting == 'auto':
+        attitude_trim = 'simulate' if supports_trim else 'off'
     if suspended and policy != 'hybrid':
         raise RuntimeError('吊装测试需要 policy:=hybrid')
     guide_policy_args = []
@@ -220,19 +224,26 @@ def launch_setup(context, *, suspended_stance_test=False):
         ros = ET.SubElement(plugin, 'ros')
         ET.SubElement(ros, 'namespace').text = '/gazebo'
         diagnostics_status = '[PHYSICS_DEBUG] plugin available; enabled by Csv_DebugMode'
+    tuner = []
+    trim_messages = []
     if attitude_trim != 'off':
-        if policy != 'hybrid' or suspended:
+        if not supports_trim:
             raise RuntimeError('姿态微调仅适用于普通 Hybrid Gazebo 中的 3 号策略。')
         plugin_path = Path(physics_debug_path).with_name('libsysu219_gazebo_trim_contact.so')
-        if not plugin_path.is_file():
+        if plugin_path.is_file():
+            gazebo = ET.SubElement(root, 'gazebo')
+            ET.SubElement(gazebo, 'plugin', filename=str(plugin_path), name='sysu219_gazebo_trim_contact')
+            launch_dir = Path(__file__).resolve().parent
+            guide_policy_args.extend([
+                '--param-file', str(launch_dir / 'attitude_trim_tuning.yaml'),
+                '--param-file', str(launch_dir / f'gazebo_attitude_trim_{attitude_trim}.yaml'),
+            ])
+            monitor = runpy.run_path(str(launch_dir / 'monitor_launch.py'))
+            tuner = monitor['attitude_trim_tuner_actions']()
+        elif trim_setting == 'auto':
+            trim_messages.append(LogInfo(msg='Gazebo 缺少姿态微调接触插件，本次沿用原步态控制。'))
+        else:
             raise RuntimeError('当前安装缺少姿态微调 Gazebo 接触插件。')
-        gazebo = ET.SubElement(root, 'gazebo')
-        ET.SubElement(gazebo, 'plugin', filename=str(plugin_path), name='sysu219_gazebo_trim_contact')
-        launch_dir = Path(__file__).resolve().parent
-        guide_policy_args.extend([
-            '--param-file', str(launch_dir / 'attitude_trim_tuning.yaml'),
-            '--param-file', str(launch_dir / f'gazebo_attitude_trim_{attitude_trim}.yaml'),
-        ])
     robot_description = ET.tostring(root, encoding='unicode')
     spawn_source = ['-topic', 'robot_description']
     suspended_cleanup = []
@@ -335,6 +346,7 @@ def launch_setup(context, *, suspended_stance_test=False):
     process_environment = {'LD_LIBRARY_PATH': plugin_libraries, **render_environment}
     return [
         *suspended_cleanup,
+        *trim_messages,
         *([LogInfo(msg='跳过未安装的附加 Gazebo 话题发布器：' + ', '.join(missing)
                        + '。原生 IMU 传感器和 ROS2 Control 接口仍启用。')] if missing else []),
         LogInfo(msg=diagnostics_status),
@@ -377,7 +389,7 @@ def launch_setup(context, *, suspended_stance_test=False):
             event_handler=OnProcessExit(
                 target_action=startup_chain[-1],
                 on_exit=on_success(LogInfo(msg='吊装控制器已启动。')) if suspended else on_success(
-                    LogInfo(msg='Gazebo 控制器已启动，执行一次模型位姿复位。'), reset_model_poses),
+                    LogInfo(msg='Gazebo 控制器已启动，执行一次模型位姿复位。'), reset_model_poses, *tuner),
             )
         ),
 
@@ -422,8 +434,8 @@ def make_launch_description(*, suspended_stance_test=False):
                 'suspended_stance_test', default_value='false', choices=['true', 'false'],
                 description='Enable the grounded stance test with an overhead tilt stop',
             ),
-            DeclareLaunchArgument('attitude_trim', default_value='off', choices=['off', 'shadow', 'simulate'],
-                                  description='Key 3 attitude trim experiment, Gazebo only'),
+            DeclareLaunchArgument('attitude_trim', default_value='auto', choices=['auto', 'off', 'shadow', 'simulate'],
+                                  description='Use key 3 attitude trim in regular Hybrid Gazebo by default'),
             *monitor['cpu_monitor_actions'](),
             DeclareLaunchArgument(
                 'com_history_seconds', default_value='10.0',

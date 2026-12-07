@@ -21,6 +21,7 @@ set(CONTROLLER_INCLUDE_DEPENDS
         urdf
 
         rclcpp
+        rcl_interfaces
         visualization_msgs
         geometry_msgs
         tf2_ros
@@ -167,7 +168,7 @@ install(
 install(DIRECTORY model
         DESTINATION share/${PROJECT_NAME}/)
 
-install(PROGRAMS scripts/gazebo_com_visualizer.py scripts/capture_hybrid_hold.py
+install(PROGRAMS scripts/gazebo_com_visualizer.py scripts/capture_hybrid_hold.py scripts/tune_attitude_trim.py
         DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY src/COM_identification/
         DESTINATION share/${PROJECT_NAME}/COM_identification

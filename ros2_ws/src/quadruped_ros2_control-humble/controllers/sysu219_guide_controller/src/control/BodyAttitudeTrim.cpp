@@ -53,6 +53,11 @@ Eigen::Vector3d limitedNorm(const Eigen::Vector3d& vector, double limit) {
 
 BodyAttitudeTrim::BodyAttitudeTrim(const Config& config) : config_(config) {}
 
+void BodyAttitudeTrim::setGains(const Gains& gains) {
+    config_.attitude_kp << gains[0], gains[1], gains[2];
+    config_.rate_kd << gains[3], gains[4], gains[5];
+}
+
 void BodyAttitudeTrim::reset() {
     previous_force_.setZero();
     previous_effort_.setZero();

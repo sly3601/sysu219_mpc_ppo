@@ -10,6 +10,9 @@
 
 #include <control_input_msgs/msg/inputs.hpp>
 #include <kdl/jacobian.hpp>
+#include <rcl_interfaces/srv/get_parameters.hpp>
+#include <rcl_interfaces/srv/set_parameters_atomically.hpp>
+#include <rclcpp/service.hpp>
 #include <realtime_tools/realtime_buffer.hpp>
 #include <realtime_tools/realtime_publisher.hpp>
 #include <std_msgs/msg/empty.hpp>
@@ -82,6 +85,7 @@ private:
     void publishVelocityMarkers(const rclcpp::Time& time, const Vec3& position, const Vec3& raw_velocity,
                                 double yaw, double gait_period_s);
     void publishReference(double now, const Vec34& feet_body);
+    void setupAttitudeTrimTuning(const sysu219_guide_controller::BodyAttitudeTrim::Config& config);
     void updateAttitudeTrim(double now, double dt, double yaw_rate);
     void clearAttitudeTrim();
     void fail(const char* reason);
@@ -103,6 +107,11 @@ private:
     FlatPpoTracker* active_tracker_;
     int selected_key_ = 0;
     sysu219_guide_controller::BodyAttitudeTrim attitude_trim_;
+    sysu219_guide_controller::BodyAttitudeTrim::Gains applied_trim_gains_{};
+    std::shared_ptr<realtime_tools::RealtimeBuffer<sysu219_guide_controller::BodyAttitudeTrim::Gains>>
+        attitude_trim_gains_;
+    rclcpp::Service<rcl_interfaces::srv::GetParameters>::SharedPtr get_trim_gains_;
+    rclcpp::Service<rcl_interfaces::srv::SetParametersAtomically>::SharedPtr set_trim_gains_;
     bool attitude_trim_enabled_ = false, attitude_trim_output_ = false, attitude_trim_gazebo_ = false;
     KDL::Jacobian attitude_trim_jacobian_{3};
     std::shared_ptr<realtime_tools::RealtimeBuffer<GazeboTrimContacts>> gazebo_trim_contacts_;

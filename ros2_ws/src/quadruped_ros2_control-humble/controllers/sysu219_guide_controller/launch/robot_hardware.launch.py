@@ -136,6 +136,13 @@ def launch_setup(context, *, suspended_stance_test=False):
         after_success(joints, imu), after_success(imu, guide),
         publisher, manager, joints, TimerAction(period=8.0, actions=[rviz]),
     ]
+    if kind == 'hybrid' and not suspended_stance_test:
+        monitor = runpy.run_path(str(Path(__file__).resolve().with_name('monitor_launch.py')))
+        tuner = monitor['attitude_trim_tuner_actions']()
+        if tuner:
+            actions.insert(0, RegisterEventHandler(OnProcessExit(
+                target_action=guide, on_exit=lambda event, _: tuner if event.returncode == 0 else [],
+            )))
     if kind == 'hybrid':
         # Resolve the source next to a symlinked launch file, plus regular package installs.
         script = Path(__file__).resolve().parents[1] / 'scripts' / 'capture_hybrid_hold.py'
