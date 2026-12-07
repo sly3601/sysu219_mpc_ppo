@@ -84,16 +84,31 @@ BodyAttitudeTrim::Result BodyAttitudeTrim::step(const Input& input) {
 
     std::array<int, 4> supported{};
     bool lost_support = false;
+    int confirmed_count = 0;
     for (std::size_t leg = 0; leg < input.feet.size(); ++leg) {
-        if (input.feet[leg].supporting) {
-            supported[result.support_count++] = static_cast<int>(leg);
-        } else if (!previous_force_.col(leg).isZero()) {
-            lost_support = true;
+        const auto& foot = input.feet[leg];
+        if (foot.supporting) {
+            ++confirmed_count;
+            const bool geometry_ok = foot.position_from_com_world.allFinite() && foot.jacobian_body.allFinite();
+            const bool contact_ok = fitsContact(foot.force_world, config_);
+            const bool effort_ok = foot.effort_lower.allFinite() && foot.effort_upper.allFinite() &&
+                (foot.effort_lower.array() <= foot.effort_upper.array()).all() &&
+                fitsEffort(foot.pd_effort, foot);
+            if (geometry_ok && contact_ok && effort_ok) {
+                supported[result.support_count++] = static_cast<int>(leg);
+                continue;
+            }
+            result.rejected_geometry += !geometry_ok;
+            result.rejected_contact += !contact_ok;
+            result.rejected_effort += !effort_ok;
         }
+        if (!previous_force_.col(leg).isZero(0.0) || !previous_effort_.col(leg).isZero(0.0))
+            lost_support = true;
     }
-    if (result.support_count < 2) return fail(Status::InsufficientSupport);
-    // When a loaded leg leaves contact, zero the old correction immediately.
-    // Applying only its balancing partner's old correction would change net force.
+    if (result.support_count < 2)
+        return fail(confirmed_count >= 2 ? Status::UnsafeBaseline : Status::InsufficientSupport);
+    // A previously loaded foot may now be out of contact or outside its limits.
+    // Restart from zero together before applying a balanced correction on the remaining feet.
     if (lost_support) return fail(Status::SupportLost);
 
     Eigen::Vector3d center = Eigen::Vector3d::Zero();
@@ -101,12 +116,6 @@ BodyAttitudeTrim::Result BodyAttitudeTrim::step(const Input& input) {
     for (int index = 0; index < result.support_count; ++index) {
         const auto leg = supported[index];
         const auto& foot = input.feet[leg];
-        if (!foot.position_from_com_world.allFinite() || !foot.jacobian_body.allFinite() ||
-            !foot.effort_lower.allFinite() || !foot.effort_upper.allFinite() ||
-            (foot.effort_lower.array() > foot.effort_upper.array()).any() ||
-            !fitsContact(foot.force_world, config_) || !fitsEffort(foot.pd_effort, foot)) {
-            return fail(Status::UnsafeBaseline);
-        }
         for (int joint = 0; joint < 3; ++joint) {
             const double pd = foot.pd_effort[joint];
             if (pd == 0.0) continue;

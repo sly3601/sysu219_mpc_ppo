@@ -18,7 +18,7 @@ public:
         double min_normal_n = 15.0;
         double max_delta_force_n = 4.0;
         double max_delta_force_rate_n_per_s = 250.0;
-        double max_effort_nm = 1.5;
+        double max_effort_nm = 0.5;
         double max_effort_rate_nm_per_s = 100.0;
         double max_dt_s = 0.008;
     };
@@ -56,6 +56,7 @@ public:
         bool valid = false;
         Status status = Status::InvalidInput;
         int support_count = 0;
+        int rejected_contact = 0, rejected_effort = 0, rejected_geometry = 0;
         Eigen::Vector3d requested_moment_world = Eigen::Vector3d::Zero();
         Eigen::Vector3d achieved_moment_world = Eigen::Vector3d::Zero();
         FeetMatrix delta_force_world = FeetMatrix::Zero();

@@ -30,7 +30,7 @@ using VelocityMarker = visualization_msgs::msg::Marker;
 using VelocityMarkers = visualization_msgs::msg::MarkerArray;
 
 sysu219_guide_controller::BodyAttitudeTrim::Config readAttitudeTrimConfig(
-        rclcpp_lifecycle::LifecycleNode& node, bool hardware) {
+        rclcpp_lifecycle::LifecycleNode& node) {
     sysu219_guide_controller::BodyAttitudeTrim::Config config;
     rcl_interfaces::msg::ParameterDescriptor descriptor;
     descriptor.dynamic_typing = true;  // YAML 可用 10 或 10.0。
@@ -58,8 +58,6 @@ sysu219_guide_controller::BodyAttitudeTrim::Config readAttitudeTrimConfig(
     config.max_delta_force_n = read("max_delta_force_n", config.max_delta_force_n);
     config.max_delta_force_rate_n_per_s = read("max_delta_force_rate_n_per_s", config.max_delta_force_rate_n_per_s);
     config.max_effort_nm = read("max_effort_nm", config.max_effort_nm);
-    if (hardware)
-        config.max_effort_nm = std::min(config.max_effort_nm, read("hardware_max_effort_nm", 0.5));
     config.max_effort_rate_nm_per_s = read("max_effort_rate_nm_per_s", config.max_effort_rate_nm_per_s);
     return config;
 }
@@ -177,7 +175,7 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
         hybrid_trackers_.front() && hybrid_trackers_.front()->usesLevelStandardTrot();
     if (attitude_trim_enabled_) {
         try {
-            const auto config = readAttitudeTrimConfig(*interfaces.node, hardware_trim);
+            const auto config = readAttitudeTrimConfig(*interfaces.node);
             attitude_trim_ = sysu219_guide_controller::BodyAttitudeTrim(config);
             RCLCPP_INFO(interfaces.node->get_logger(),
                 "[ATTITUDE_TRIM] Kp roll/pitch/yaw: %.3f / %.3f / %.3f, Kd: %.3f / %.3f / %.3f, max FF: %.2f Nm",
@@ -212,14 +210,15 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
             interfaces.node, "/sysu219/attitude_trim", rclcpp::QoS(1).best_effort());
         attitude_trim_pub_ = std::make_unique<realtime_tools::RealtimePublisher<Reference>>(publisher);
         auto& msg = attitude_trim_pub_->msg_;
-        msg.data.resize(47);
+        msg.data.resize(51);
         msg.layout.dim.resize(1);
         msg.layout.dim[0].size = msg.layout.dim[0].stride = msg.data.size();
         msg.layout.dim[0].label =
             "sim_s,dt_s,compute_us,contact_ready,truth_ready,output_valid,status,scale,max_pd_utilization,"
             "observer_contact[4],truth_contact[4],omega_world[3],reference_yaw_rate,"
             "requested_moment[3],achieved_moment[3],roll_rad,pitch_rad,candidate_effort[12],"
-            "observer_fz[4],yaw_rad,reference_yaw_rad; FR/FL/RR/RL";
+            "observer_fz[4],yaw_rad,reference_yaw_rad,eligible_supports,"
+            "rejected_contact,rejected_effort,rejected_geometry; FR/FL/RR/RL";
         const char* trim_description = hardware_trim ? "hardware effort enabled" :
             attitude_trim_output_ ? "Gazebo effort enabled" : "shadow only";
         RCLCPP_INFO(interfaces.node->get_logger(), "[ATTITUDE_TRIM] key 3 %s", trim_description);
@@ -712,6 +711,10 @@ void StateTrotting::updateAttitudeTrim(double now, double dt, double yaw_rate) {
     data[28] = std::asin(std::clamp(-input.body_to_world(2, 0), -1., 1.));
     data[45] = std::atan2(input.body_to_world(1, 0), input.body_to_world(0, 0));
     data[46] = std::atan2(input.reference_to_world(1, 0), input.reference_to_world(0, 0));
+    data[47] = result.support_count;
+    data[48] = result.rejected_contact;
+    data[49] = result.rejected_effort;
+    data[50] = result.rejected_geometry;
     attitude_trim_pub_->unlockAndPublish();
 }
 

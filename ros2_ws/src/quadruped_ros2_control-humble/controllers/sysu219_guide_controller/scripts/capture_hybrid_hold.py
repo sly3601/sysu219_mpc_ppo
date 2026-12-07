@@ -56,6 +56,7 @@ class ForwardTrimSummary:
         self.allocated = [0.0] * 3
         self.peak_effort = 0.0
         self.blocked = Counter()
+        self.excluded = Counter()
 
     def on_motion(self, msg, now):
         # The v2 policy uses the keyboard's held axes to stop as soon as a key is released.
@@ -83,6 +84,10 @@ class ForwardTrimSummary:
             self.first_sample = now
         self.last_sample = now
         self.count += 1
+        if len(data) >= 51:
+            for i, reason in enumerate(("接触力", "关节余量", "运动学"), start=48):
+                if data[i] > 0:
+                    self.excluded[reason] += 1
         for axis in range(3):
             self.requested[axis] = max(self.requested[axis], abs(data[21 + axis]))
             self.allocated[axis] = max(self.allocated[axis], abs(data[24 + axis]))
@@ -108,10 +113,13 @@ class ForwardTrimSummary:
         request = "/".join(f"{value:.2f}" for value in self.requested)
         allocation = "/".join(f"{value:.2f}" for value in self.allocated)
         common_block = ", ".join(f"{reason} {count}帧" for reason, count in self.blocked.most_common(2)) or "无"
+        excluded = ""
+        if self.excluded:
+            excluded = "，剔除 " + "/".join(f"{reason} {count}帧" for reason, count in self.excluded.items())
         print(f"[PPO_TRIM_FORWARD] 前进 {self.last_sample - self.first_sample:.1f}s，"
               f"非零前馈 {self.active}/{self.count}帧，关节峰值 {self.peak_effort:.3f} N·m，"
               f"机身力矩峰值 横滚/俯仰/偏航 请求 {request}、分配 {allocation} N·m，"
-              f"主要归零原因 {common_block}", flush=True)
+              f"主要归零原因 {common_block}{excluded}", flush=True)
 
     def finish(self):
         if self.level is None:
