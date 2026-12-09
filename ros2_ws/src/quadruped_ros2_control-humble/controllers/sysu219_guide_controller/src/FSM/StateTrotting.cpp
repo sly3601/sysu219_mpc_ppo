@@ -34,7 +34,22 @@ constexpr std::array<const char*, 6> kTrimGainNames{
     "attitude_trim.kp_roll", "attitude_trim.kp_pitch", "attitude_trim.kp_yaw",
     "attitude_trim.kd_roll", "attitude_trim.kd_pitch", "attitude_trim.kd_yaw",
 };
+constexpr Trim::Gains kV3TrimGainLimit{12.0, 58.0, 5.0, 18.5, 46.5, 13.5};
 constexpr auto kDoubleParameter = rcl_interfaces::msg::ParameterType::PARAMETER_DOUBLE;
+
+void limitV3TrimToTraining(Trim::Config& config) {
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        config.attitude_kp(axis) = std::min(config.attitude_kp(axis), kV3TrimGainLimit[axis]);
+        config.rate_kd(axis) = std::min(config.rate_kd(axis), kV3TrimGainLimit[axis + 3]);
+    }
+    config.max_moment_nm = std::min(config.max_moment_nm, 40.0);
+    config.max_delta_force_n = std::min(config.max_delta_force_n, 40.0);
+    config.max_delta_force_rate_n_per_s = std::min(config.max_delta_force_rate_n_per_s, 250.0);
+    config.max_effort_nm = std::min(config.max_effort_nm, 20.5);
+    config.max_effort_rate_nm_per_s = std::min(config.max_effort_rate_nm_per_s, 100.0);
+    config.friction = std::min(config.friction, 0.28);
+    config.min_normal_n = std::max(config.min_normal_n, 15.0);
+}
 
 std::size_t trimGainIndex(const std::string& name) {
     const auto found = std::find(kTrimGainNames.begin(), kTrimGainNames.end(), name);
@@ -187,7 +202,8 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
         hybrid_trackers_.front() && hybrid_trackers_.front()->usesLevelStandardTrot();
     if (attitude_trim_enabled_) {
         try {
-            const auto config = readAttitudeTrimConfig(*interfaces.node);
+            auto config = readAttitudeTrimConfig(*interfaces.node);
+            if (hybrid_trackers_.front()->usesExperienceTrot()) limitV3TrimToTraining(config);
             attitude_trim_ = Trim(config);
             setupAttitudeTrimTuning(config);
             RCLCPP_INFO(interfaces.node->get_logger(),
@@ -538,8 +554,22 @@ void StateTrotting::run(const rclcpp::Time& time, const rclcpp::Duration& period
             const Vec3 velocity = estimator.getVelocity();
             const double yaw = estimator.getYaw();
             const Vec3 command = requestedVelocityBody();
+            if (active_tracker_->usesLoadedStanceKp()) {
+                std::array<bool, 4> loaded_support{};
+                if (components_.attitude_trim_contact_ready) {
+                    const auto& contact = components_.attitude_trim_contact;
+                    const auto rotation = estimator.getRotation();
+                    for (std::size_t leg = 0; leg < loaded_support.size(); ++leg) {
+                        const Eigen::Map<const Vec3> force(contact.force_body_N[leg].data());
+                        loaded_support[leg] = contact.support_confirmed[leg] && rotation.row(2).dot(force) >= 15.0;
+                    }
+                }
+                active_tracker_->setLoadedStanceSupport(loaded_support);
+            }
+            auto* geometry = active_tracker_->usesExperienceTrot() && components_.robot_model_
+                ? components_.robot_model_->wbc_model_.get() : nullptr;
             if (!active_tracker_->stepHybrid(dt, command, position, velocity,
-                                             yaw, gait_elapsed_ns_, wave)) {
+                                              yaw, gait_elapsed_ns_, wave, geometry)) {
                 fail("hybrid gait actor rejected synchronized phase, odometry or action");
                 return;
             }
@@ -655,6 +685,7 @@ void StateTrotting::setupAttitudeTrimTuning(const Trim::Config& config) {
     auto& node = *ctrl_interfaces_.node;
     using GetGains = rcl_interfaces::srv::GetParameters;
     using SetGains = rcl_interfaces::srv::SetParametersAtomically;
+    const bool experience = hybrid_trackers_.front() && hybrid_trackers_.front()->usesExperienceTrot();
     try {
         auto buffer = std::make_shared<realtime_tools::RealtimeBuffer<Trim::Gains>>(applied_trim_gains_);
         // The two service callbacks share the node's default mutually exclusive group.
@@ -671,7 +702,8 @@ void StateTrotting::setupAttitudeTrimTuning(const Trim::Config& config) {
                 }
             });
         auto set_gains = node.create_service<SetGains>("~/attitude_trim/set_gains",
-            [buffer](const std::shared_ptr<SetGains::Request> request, std::shared_ptr<SetGains::Response> response) {
+            [buffer, experience](const std::shared_ptr<SetGains::Request> request,
+                                 std::shared_ptr<SetGains::Response> response) {
                 if (request->parameters.size() != kTrimGainNames.size()) {
                     response->result.reason = "请同时提交六项姿态增益";
                     return;
@@ -688,6 +720,10 @@ void StateTrotting::setupAttitudeTrimTuning(const Trim::Config& config) {
                     if (seen[index] || parameter.value.type != kDoubleParameter ||
                         !std::isfinite(value) || value < 0.0) {
                         response->result.reason = "增益必须唯一且为有限非负数 " + parameter.name;
+                        return;
+                    }
+                    if (experience && value > kV3TrimGainLimit[index]) {
+                        response->result.reason = "增益超过 3 号训练上限 " + parameter.name;
                         return;
                     }
                     seen[index] = true;
@@ -721,6 +757,7 @@ void StateTrotting::updateAttitudeTrim(double now, double dt, double yaw_rate) {
         now - truth.stamp_s <= 0.020 && start - truth.received_at <= std::chrono::milliseconds(30);
     Trim::Input input;
     input.dt_s = dt;
+    input.prefer_roll_with_two_contacts = !active_tracker_->usesExperienceTrot();
     const bool pose_ready = active_tracker_->readAttitudeTrimInput(yaw_rate, components_.attitude_trim_hardware, input);
     const bool calculate = pose_ready && observer_ready && (!attitude_trim_gazebo_ || truth_ready) &&
         gait_elapsed_ns_ >= 500'000'000;

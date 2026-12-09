@@ -66,7 +66,8 @@ namespace sysu219_guide_controller
     {
         // 诊断接口可选：真机导出hw_debug，Gazebo或旧硬件缺失时也不增加必需接口。
         // 激活时仍按原来的完整名称及顺序绑定控制所用的关节和IMU接口。
-        if (ctrl_component_.attitude_trim_hardware || (legacyStatesEnabled() && quadruped_debug::Csv_DebugMode))
+        if (ctrl_component_.attitude_trim_hardware || support_contact_hardware_ || fresh_inekf_hardware_ ||
+            (legacyStatesEnabled() && quadruped_debug::Csv_DebugMode))
             return {config_type::ALL, {}};
         controller_interface::InterfaceConfiguration conf = {config_type::INDIVIDUAL, {}};
 
@@ -126,7 +127,7 @@ namespace sysu219_guide_controller
                                   *ctrl_component_.estimator_, fixed_prior);
 #ifdef SYSU219_ENABLE_CONTACT_SHADOW
         bool trim_feedback_fresh = true;
-        if (ctrl_component_.attitude_trim_hardware) {
+        if (ctrl_component_.attitude_trim_hardware || support_contact_hardware_) {
             const auto steady = std::chrono::steady_clock::now().time_since_epoch();
             trim_feedback_fresh = attitudeTrimHardwareFeedbackFresh(std::chrono::duration<double>(steady).count());
             if (!trim_feedback_fresh)
@@ -511,6 +512,8 @@ namespace sysu219_guide_controller
             auto_declare<std::string>("attitude_trim_mode", "off");
             auto_declare<bool>("attitude_trim_gazebo", false);
             auto_declare<bool>("attitude_trim.hardware_enabled", false);
+            auto_declare<bool>("hybrid_ppo_support_contact_observe", false);
+            auto_declare<bool>("inekf_fresh_sample_corrections", false);
             auto_declare<bool>("shadow_inekf_enabled", true);
 #ifdef SYSU219_ENABLE_CONTACT_SHADOW
             auto_declare<std::string>("odometry_source", "inekf");
@@ -671,6 +674,10 @@ namespace sysu219_guide_controller
         if (legacyStatesEnabled()) {
             ctrl_component_.convex_mpc_ = std::make_shared<ConvexMpcSolver>();
         }
+        const bool ordinary_hybrid = hybrid_gait_ppo_ && hybrid_profile.empty();
+        const bool use_sim_time = get_node()->get_parameter("use_sim_time").as_bool();
+        fresh_inekf_hardware_ = ordinary_hybrid && !use_sim_time && ctrl_component_.odometry_mode == 1 &&
+            get_node()->get_parameter("inekf_fresh_sample_corrections").as_bool();
         // 可选影子观测器：初始化失败时仅停用该模块，主控制器继续运行。
         shadow_inekf_.reset();
         if (!local_gait_ppo_ && (ctrl_component_.odometry_mode == 1 ||
@@ -685,16 +692,21 @@ namespace sysu219_guide_controller
         contact_shadow_inekf_.reset();
         ctrl_component_.attitude_trim_hardware = false;
         attitude_trim_observe_ = false;
+        support_contact_hardware_ = false;
         attitude_trim_last_stale_ns_ = 0;
 #ifdef SYSU219_ENABLE_CONTACT_SHADOW
         try {
             const auto trim_mode = get_node()->get_parameter("attitude_trim_mode").as_string();
             ctrl_component_.attitude_trim_hardware = hybrid_gait_ppo_ && hybrid_profile.empty() &&
-                command_prefix_.empty() && !get_node()->get_parameter("use_sim_time").as_bool() &&
+                command_prefix_.empty() && !use_sim_time &&
                 !get_node()->get_parameter("suspended_stance_test_enabled").as_bool() &&
                 get_node()->get_parameter("attitude_trim.hardware_enabled").as_bool();
+            const bool support_contact = ordinary_hybrid &&
+                get_node()->get_parameter("hybrid_ppo_support_contact_observe").as_bool();
+            support_contact_hardware_ = support_contact && !use_sim_time;
             attitude_trim_observe_ = hybrid_gait_ppo_ &&
-                (ctrl_component_.attitude_trim_hardware || trim_mode == "shadow" || trim_mode == "simulate");
+                (support_contact || ctrl_component_.attitude_trim_hardware ||
+                 trim_mode == "shadow" || trim_mode == "simulate");
             const bool contact_shadow_enabled = get_node()->get_parameter("contact_shadow_inekf_enabled").as_bool();
             if (!local_gait_ppo_ && (ctrl_component_.odometry_mode == 2 ||
                 contact_shadow_enabled || attitude_trim_observe_)) {
@@ -845,7 +857,7 @@ namespace sysu219_guide_controller
             for (size_t field = 0; field < TrottingDebug::imu_debug_fields.size(); ++field)
                 if (name == std::string("imu.") + TrottingDebug::imu_debug_fields[field])
                     ctrl_interfaces_.imu_debug_state_interfaces_[field] = &interface;
-            if (ctrl_component_.attitude_trim_hardware && name == "imu.source_valid")
+            if (name == "imu.source_valid")
                 ctrl_interfaces_.imu_debug_state_interfaces_[11] = &interface;
         }
 
@@ -875,7 +887,7 @@ namespace sysu219_guide_controller
         last_odometry_ready_ = false;
         ctrl_component_.contact_observation_ready = false;
         if (shadow_inekf_) {
-            try { shadow_inekf_->startSession(ctrl_interfaces_); }
+            try { shadow_inekf_->startSession(ctrl_interfaces_, fresh_inekf_hardware_); }
             catch (const std::exception& e) {
                 RCLCPP_ERROR(get_node()->get_logger(), "[SHADOW_INEKF] inactive: %s", e.what());
                 if (ctrl_component_.odometry_mode == 1) return CallbackReturn::ERROR;

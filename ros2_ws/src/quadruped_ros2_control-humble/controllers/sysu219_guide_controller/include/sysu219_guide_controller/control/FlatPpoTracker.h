@@ -11,6 +11,7 @@
 
 struct CtrlInterfaces;
 class WaveGenerator;
+namespace sysu219::wbc { class FloatingBaseModel; }
 
 // Construct during controller activation. Body axes: x forward, y left, z up.
 // footB columns and contacts use ROS gait leg order FR, FL, RR, RL.
@@ -33,7 +34,11 @@ public:
     bool usesOneSecondWalk() const;
     bool usesStandardTrot() const;
     bool usesLevelStandardTrot() const;
+    bool usesExperienceTrot() const;
     bool usesImmediateKeyRelease() const;
+    bool usesLoadedStanceKp() const;
+    // Fresh, load-confirmed contacts in ROS FR/FL/RR/RL order.
+    void setLoadedStanceSupport(const std::array<bool, 4>& support) noexcept;
     bool readAttitudeTrimInput(double yaw_rate, bool hardware,
         sysu219_guide_controller::BodyAttitudeTrim::Input& input) const;
     void writeAttitudeTrimEffort(const sysu219_guide_controller::BodyAttitudeTrim::FeetMatrix& effort);
@@ -50,7 +55,8 @@ public:
     bool stepLocal(double dt, const Eigen::Vector3d& commandBody);
     bool stepHybrid(double dt, const Eigen::Vector3d& commandBody, const Eigen::Vector3d& positionWorld,
                     const Eigen::Vector3d& velocityWorld, double yawWorld,
-                    std::int64_t gaitElapsedNs, const WaveGenerator& wave);
+                    std::int64_t gaitElapsedNs, const WaveGenerator& wave,
+                    sysu219::wbc::FloatingBaseModel* geometry = nullptr);
 
 private:
     struct Impl;

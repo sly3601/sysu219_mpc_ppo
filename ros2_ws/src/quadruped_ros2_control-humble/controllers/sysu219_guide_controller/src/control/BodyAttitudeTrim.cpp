@@ -144,16 +144,17 @@ BodyAttitudeTrim::Result BodyAttitudeTrim::step(const Input& input) {
         const Eigen::Matrix3d attainable = Eigen::Matrix3d::Identity() - axis * axis.transpose();
         Eigen::Vector3d moment = attainable * result.requested_moment_world;
 
-        // The support line removes one moment direction. Preserve requested roll
-        // about the heading where possible rather than trading pitch for extra roll.
-        const Eigen::Vector3d roll = input.reference_to_world.col(0);
-        const Eigen::Vector3d attainable_roll = attainable * roll;
-        const double roll_norm = attainable_roll.norm();
-        if (roll_norm > 1e-3) {
-            const Eigen::Vector3d direction = attainable_roll / roll_norm;
-            const double wanted = std::clamp(roll.dot(result.requested_moment_world) / roll_norm,
-                                             -config_.max_moment_nm, config_.max_moment_nm);
-            moment += direction * (wanted - moment.dot(direction));
+        if (input.prefer_roll_with_two_contacts) {
+            // The legacy profile gives roll priority in the attainable plane.
+            const Eigen::Vector3d roll = input.reference_to_world.col(0);
+            const Eigen::Vector3d attainable_roll = attainable * roll;
+            const double roll_norm = attainable_roll.norm();
+            if (roll_norm > 1e-3) {
+                const Eigen::Vector3d direction = attainable_roll / roll_norm;
+                const double wanted = std::clamp(roll.dot(result.requested_moment_world) / roll_norm,
+                                                 -config_.max_moment_nm, config_.max_moment_nm);
+                moment += direction * (wanted - moment.dot(direction));
+            }
         }
         moment = limitedNorm(moment, result.requested_moment_world.norm());
         target.col(first) = moment.cross(line) / line_squared;

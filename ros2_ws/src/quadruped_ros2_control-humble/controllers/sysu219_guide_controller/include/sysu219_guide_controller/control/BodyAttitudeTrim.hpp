@@ -41,6 +41,7 @@ public:
         Eigen::Vector3d reference_angular_velocity_world = Eigen::Vector3d::Zero();
         std::array<Foot, 4> feet{};
         double dt_s = 0.0;
+        bool prefer_roll_with_two_contacts = true;
     };
 
     enum class Status {

@@ -216,7 +216,7 @@ public:
     }
 
     // 仅在生命周期激活阶段调用：按接口名称绑定，不依赖借用接口的排列顺序。
-    void startSession(const CtrlInterfaces& io) {
+    void startSession(const CtrlInterfaces& io, bool fresh_sample_corrections) {
         accepting_.store(false, std::memory_order_release);
         for (int j = 0; j < 12; ++j) {
             q_indices_[j] = findInterface(io.joint_position_state_interface_, joint_names_[j] + "/position");
@@ -230,6 +230,16 @@ public:
             "linear_acceleration.x", "linear_acceleration.y", "linear_acceleration.z"}};
         for (int j = 0; j < 10; ++j)
             imu_indices_[j] = findInterface(io.imu_state_interface_, imu_name_ + "/" + suffix[j]);
+        const auto& imu = io.imu_debug_state_interfaces_;
+        hardware_imu_source_ = fresh_sample_corrections && imu[0] && imu[1] && imu[10] && imu[11];
+        hardware_joint_sources_ = hardware_imu_source_;
+        for (const auto& motor : io.motor_debug_state_interfaces_)
+            hardware_joint_sources_ = hardware_joint_sources_ && motor[3] && motor[4] && motor[5];
+        if (fresh_sample_corrections)
+            RCLCPP_INFO(node_->get_logger(),
+                "[INEKF_FRESH] AHRS=%s support_velocity=%s; minimum fresh-sample period 4ms",
+                hardware_imu_source_ ? "packet sequence" : "legacy 20ms",
+                hardware_joint_sources_ ? "joint sequences" : "legacy 20ms");
         session_.fetch_add(1, std::memory_order_relaxed);
         accepting_.store(true, std::memory_order_release);
     }
@@ -274,6 +284,24 @@ public:
             }
             for (int j = 0; j < 10; ++j)
                 s.imu[j] = io.imu_state_interface_[imu_indices_[j]].get().get_value();
+            s.fresh_imu_source = hardware_imu_source_;
+            s.fresh_joint_sources = hardware_joint_sources_;
+            s.imu_sequence = 0;
+            s.joint_sequence.fill(0);
+            if (s.fresh_imu_source) {
+                const auto& imu = io.imu_debug_state_interfaces_;
+                const double steady_s = s.steady_ns * 1e-9;
+                // The driver advances this sequence only for one complete frame with
+                // quaternion, gyro and acceleration. The HI83/HI91 fields are counters.
+                if (imu[11]->get_value() == 1.0)
+                    s.imu_sequence = recentSequence(imu[0], imu[1], imu[10], steady_s);
+                if (s.fresh_joint_sources) {
+                    for (int j = 0; j < 12; ++j) {
+                        const auto& motor = io.motor_debug_state_interfaces_[j];
+                        s.joint_sequence[j] = recentSequence(motor[3], motor[4], motor[5], steady_s);
+                    }
+                }
+            }
             for (int leg = 0; leg < 4; ++leg) {
                 // 固定站立状态也提供支撑先验，不改变主步态发生器，更不冒充实测触地。
                 s.contact[leg] = fixed_stance_prior ? 1 : wave.contact_(leg);
@@ -522,9 +550,28 @@ private:
         return reason;
     }
 
+    static std::uint64_t recentSequence(const hardware_interface::LoanedStateInterface* sequence,
+                                         const hardware_interface::LoanedStateInterface* receipt,
+                                         const hardware_interface::LoanedStateInterface* running, double now) {
+        const double count = sequence->get_value();
+        const double age = now - receipt->get_value();
+        constexpr double max_exact_sequence = 9007199254740991.0;
+        return running->get_value() == 1.0 && count >= 1.0 && count <= max_exact_sequence &&
+            age >= 0.0 && age <= 0.020 ? static_cast<std::uint64_t>(count) : 0;
+    }
+
+    static constexpr std::int64_t kFreshPeriodNs = 4'000'000;
+
+    static bool freshCorrectionDue(std::uint64_t sequence, std::uint64_t used,
+                                   std::int64_t stamp, std::int64_t last_attempt) {
+        return sequence > used && (last_attempt < 0 || stamp - last_attempt >= kFreshPeriodNs);
+    }
+
     struct Snapshot {
         std::int64_t stamp_ns = 0, steady_ns = 0;
         std::uint64_t session = 0;
+        std::uint64_t imu_sequence = 0;
+        std::array<std::uint64_t, 12> joint_sequence{};
         double period = 0.0, stance = 0.65, swing = 0.325;
         std::array<double, 12> q{}, qd{}, tau{};
         std::array<double, 10> imu{};
@@ -532,6 +579,7 @@ private:
         std::array<double, 4> phase{};
         std::array<double, 3> reference_p{}, reference_v{};
         bool fixed_stance_prior = false, reference_ready = false;
+        bool fresh_imu_source = false, fresh_joint_sources = false;
     };
     void writeControlResult(const Snapshot& s) {
         const std::size_t write = result_write_.load(std::memory_order_relaxed);
@@ -785,6 +833,9 @@ private:
         attitude_mismatch_since_ = -1.0;
         correction_bad_since_ = -1.0;
         last_contact_velocity_ = -1.0; contact_velocity_nis_ = 0.0;
+        last_attitude_attempt_ns_ = last_contact_velocity_attempt_ns_ = -1;
+        last_attitude_sequence_ = last_velocity_imu_sequence_ = previous_imu_sequence_ = 0;
+        last_velocity_joint_sequence_.fill(0);
         correction_rejected_this_sample_ = correction_accepted_this_sample_ = false;
         attitude_attempted_this_sample_ = attitude_accepted_this_sample_ = false;
         have_imu_ = false; static_samples_ = 0;
@@ -939,9 +990,11 @@ private:
         sample_dt_ = dt;
         correction_rejected_this_sample_ = correction_accepted_this_sample_ = false;
         attitude_attempted_this_sample_ = attitude_accepted_this_sample_ = false;
-        const bool imu_changed = !have_imu_ || s.imu != previous_imu_;
+        const bool imu_changed = s.fresh_imu_source ? s.imu_sequence > previous_imu_sequence_
+                                                  : !have_imu_ || s.imu != previous_imu_;
+        if (s.fresh_imu_source && imu_changed) previous_imu_sequence_ = s.imu_sequence;
         if (imu_changed) last_imu_change_ = now;
-        imu_stale_ = now - last_imu_change_ > tune_.imu_stale_time;
+        imu_stale_ = s.fresh_imu_source ? s.imu_sequence == 0 : now - last_imu_change_ > tune_.imu_stale_time;
 
         // 只有黄色实例替换本地副本的接触。原始 s、WaveGenerator 及红色实例不受影响。
         Snapshot observed = s;
@@ -956,14 +1009,16 @@ private:
             for (int leg = 0; leg < 4; ++leg) support += observed.contact[leg] != 0;
             double max_qd = 0.0;
             for (double qd : s.qd) max_qd = std::max(max_qd, std::abs(qd));
-            const bool static_candidate = support >= 2 && gyro_.norm() < 0.03 && max_qd < 0.12 &&
+            const bool static_candidate = (!s.fresh_imu_source || !imu_stale_) &&
+                support >= 2 && gyro_.norm() < 0.03 && max_qd < 0.12 &&
                 std::abs(accel_.norm() - gravity_.norm()) < 0.6 &&
                 (static_since_ < 0.0 || logarithm(measured_R_ * static_orientation_.transpose()).norm() < 0.005);
             if (static_candidate) {
                 if (static_since_ < 0.0) { static_since_ = now; static_orientation_ = measured_R_; }
-                // 取时间序列均值，不假设重复采样值彼此独立。
-                // 完全静止的仿真或量化传感器可能合法地连续输出相同数值。
-                static_gyro_ += gyro_; static_accel_ += accel_; ++static_samples_;
+                // 有硬件序号时仅统计新帧，静止时允许新帧的数值相同。
+                if (!s.fresh_imu_source || imu_changed) {
+                    static_gyro_ += gyro_; static_accel_ += accel_; ++static_samples_;
+                }
             } else {
                 static_since_ = -1.0; static_samples_ = 0; static_gyro_.setZero(); static_accel_.setZero();
             }
@@ -976,7 +1031,7 @@ private:
             const V3 am = have_imu_ ? V3(0.5 * (previous_accel_ + accel_)) : accel_;
             const int steps = std::max(1, static_cast<int>(std::ceil(dt / 0.008)));
             for (int j = 0; j < steps; ++j) propagate(wm, am, dt / steps);
-            updateAttitude(now, imu_changed);
+            updateAttitude(s, now, imu_changed);
         }
 
         if (contact_observer_ && was_initialized) {
@@ -1127,14 +1182,23 @@ private:
         return true;
     }
 
-    void updateAttitude(double now, bool imu_changed) {
+    void updateAttitude(const Snapshot& s, double now, bool imu_changed) {
         const Eigen::Quaterniond observed(measured_R_);
         // 四元数 q 与 -q 表示相同姿态，不能把符号变化视为跳变。
         const bool changed = std::abs(observed.dot(attitude_seen_)) < 1.0 - 1e-14;
-        if (!imu_changed || imu_stale_ || now - last_attitude_ < tune_.attitude_update_period) return;
-        // 惯性数值仍在变化时，保持不变的 AHRS 四元数最多按 10 Hz 保守复用。
-        // 持续偏差不能只因四元数数值保持不变而永久被拒绝，否则无法恢复融合。
-        if (!changed && now - last_attitude_ < 0.10) return;
+        double covariance_scale = 1.0;
+        if (s.fresh_imu_source) {
+            if (imu_stale_ || !freshCorrectionDue(s.imu_sequence, last_attitude_sequence_,
+                                                  s.stamp_ns, last_attitude_attempt_ns_)) return;
+            if (last_attitude_attempt_ns_ >= 0)
+                covariance_scale = std::max(1.0, tune_.attitude_update_period /
+                    ((s.stamp_ns - last_attitude_attempt_ns_) * 1e-9));
+            last_attitude_attempt_ns_ = s.stamp_ns;
+            last_attitude_sequence_ = s.imu_sequence;
+        } else {
+            if (!imu_changed || imu_stale_ || now - last_attitude_ < tune_.attitude_update_period) return;
+            if (!changed && now - last_attitude_ < 0.10) return;
+        }
         attitude_seen_ = observed; last_attitude_ = now;
         attitude_attempted_this_sample_ = true;
         const V3 residual = logarithm(measured_R_ * R_.transpose());
@@ -1145,6 +1209,8 @@ private:
         covariance.diagonal() = V3(tune_.attitude_rp_sigma * tune_.attitude_rp_sigma,
             tune_.attitude_rp_sigma * tune_.attitude_rp_sigma,
             tune_.attitude_yaw_sigma * tune_.attitude_yaw_sigma);
+        // Keep approximately the same measurement weight per second as the 20 ms path.
+        covariance *= covariance_scale;
         attitude_reacquiring_ = false;
         if (residual.norm() > gate) {
             if (attitude_mismatch_since_ < 0.0) attitude_mismatch_since_ = now;
@@ -1271,8 +1337,12 @@ private:
     }
 
     void updateContactVelocity(const Snapshot& s, double now) {
-        if (last_contact_velocity_ >= 0.0 && now - last_contact_velocity_ < tune_.contact_velocity_period)
+        if (s.fresh_joint_sources) {
+            if (!freshCorrectionDue(s.imu_sequence, last_velocity_imu_sequence_,
+                                    s.stamp_ns, last_contact_velocity_attempt_ns_)) return;
+        } else if (last_contact_velocity_ >= 0.0 && now - last_contact_velocity_ < tune_.contact_velocity_period) {
             return;
+        }
         const V3 omega = gyro_ - bg_;
         V3 relative_velocity = V3::Zero(), arm = V3::Zero();
         M3 encoder_covariance = M3::Zero();
@@ -1283,6 +1353,10 @@ private:
             // 仅使用已建立接触且越过落地过渡的支撑脚；摆动脚不参与。
             if (!s.contact[leg] || !active_[leg] || contact_age_[leg] < 0.065 || trust_[leg] < 0.15)
                 continue;
+            if (s.fresh_joint_sources &&
+                std::any_of(legs_[leg].input_index.begin(), legs_[leg].input_index.end(), [&](int joint) {
+                    return s.joint_sequence[joint] <= last_velocity_joint_sequence_[joint];
+                })) continue;
             weight[leg] = trust_[leg] * trust_[leg];
             const V3 r = legs_[leg].r - lever_;
             relative[leg] = legs_[leg].dr + omega.cross(r);
@@ -1294,6 +1368,19 @@ private:
             total += weight[leg]; confidence += weight[leg] * trust_[leg];
         }
         if (total < 1e-6) return;
+        double covariance_scale = 1.0;
+        if (s.fresh_joint_sources) {
+            if (last_contact_velocity_attempt_ns_ >= 0)
+                covariance_scale = std::max(1.0, tune_.contact_velocity_period /
+                    ((s.stamp_ns - last_contact_velocity_attempt_ns_) * 1e-9));
+            last_contact_velocity_attempt_ns_ = s.stamp_ns;
+            last_velocity_imu_sequence_ = s.imu_sequence;
+            for (int leg = 0; leg < 4; ++leg) {
+                if (weight[leg] == 0.0) continue;
+                for (const int joint : legs_[leg].input_index)
+                    last_velocity_joint_sequence_[joint] = s.joint_sequence[joint];
+            }
+        }
         last_contact_velocity_ = now;
         relative_velocity /= total; arm /= total; encoder_covariance /= total; confidence /= total;
         // 保留腿间分歧，不因支撑脚数量增加而把共有陀螺噪声或共同滑移错误地平均掉。
@@ -1318,7 +1405,8 @@ private:
         H3 h = H3::Zero(); h.topRows<2>() = full_h.topRows<2>();
         const V3 innovation(-foot_velocity.x(), -foot_velocity.y(), 0.0);
         // 只新增世界系XY观测；第三行置零，保持现有地面高度观测方式。
-        M3 covariance = M3::Identity(); covariance.topLeftCorner<2, 2>() = covariance_G.topLeftCorner<2, 2>();
+        M3 covariance = M3::Identity();
+        covariance.topLeftCorner<2, 2>() = covariance_scale * covariance_G.topLeftCorner<2, 2>();
         const M3 innovation_covariance = h * P_ * h.transpose() + covariance;
         const Eigen::LDLT<M3> ldlt(innovation_covariance);
         if (ldlt.info() != Eigen::Success || !ldlt.isPositive() || ldlt.vectorD().minCoeff() < 1e-12) {
@@ -1558,6 +1646,7 @@ private:
     const bool serve_contact_snapshot_, contact_snapshot_only_;
     std::array<std::size_t, 12> q_indices_{}, qd_indices_{}, tau_indices_{};
     std::array<std::size_t, 10> imu_indices_{};
+    bool hardware_imu_source_ = false, hardware_joint_sources_ = false;
     std::array<Snapshot, kQueueSize> queue_{};
     alignas(64) std::atomic<std::size_t> write_{0};
     alignas(64) std::atomic<std::size_t> read_{0};
@@ -1618,6 +1707,9 @@ private:
     std::uint64_t attitude_accepted_ = 0, attitude_rejected_ = 0;
     double last_contact_velocity_ = -1.0, contact_velocity_nis_ = 0.0;
     std::uint64_t contact_velocity_accepted_ = 0, contact_velocity_rejected_ = 0;
+    std::int64_t last_attitude_attempt_ns_ = -1, last_contact_velocity_attempt_ns_ = -1;
+    std::uint64_t last_attitude_sequence_ = 0, last_velocity_imu_sequence_ = 0, previous_imu_sequence_ = 0;
+    std::array<std::uint64_t, 12> last_velocity_joint_sequence_{};
     int static_samples_ = 0;
     std::array<double, 10> previous_imu_{};
     V3 gyro_ = V3::Zero(), accel_ = V3::Zero(), previous_gyro_ = V3::Zero(), previous_accel_ = V3::Zero();
@@ -1641,7 +1733,9 @@ ShadowInEKF::ShadowInEKF(const std::vector<std::string>& joint_names,
 ShadowInEKF::~ShadowInEKF() = default;
 
 void ShadowInEKF::setRobotDescription(const std::string& xml) { impl_->setRobotDescription(xml); }
-void ShadowInEKF::startSession(const CtrlInterfaces& io) { impl_->startSession(io); }
+void ShadowInEKF::startSession(const CtrlInterfaces& io, bool fresh_sample_corrections) {
+    impl_->startSession(io, fresh_sample_corrections);
+}
 void ShadowInEKF::stopSession() noexcept { impl_->stopSession(); }
 void ShadowInEKF::restartAfterSuspension() noexcept { impl_->restartAfterSuspension(); }
 void ShadowInEKF::submit(const rclcpp::Time& time, const rclcpp::Duration& period,

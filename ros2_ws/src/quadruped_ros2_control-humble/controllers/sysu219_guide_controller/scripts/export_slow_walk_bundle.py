@@ -19,6 +19,7 @@ LOW_FRICTION_WTW_POLICY_ID = "sysu219.omni_walk.wtw_history49x30.low_friction.v1
 GENTLE_STOP_POLICY_ID = "sysu219.pure_hybrid_gait76.inekf_low_speed_walk.v1"
 DIAGONAL_STAND_POLICY_ID = "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v1"
 LEVEL_DIAGONAL_STAND_POLICY_ID = "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v2"
+EXPERIENCE_DIAGONAL_POLICY_ID = "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v3"
 DIAGONAL_STAND_POLICY_IDS = (DIAGONAL_STAND_POLICY_ID, LEVEL_DIAGONAL_STAND_POLICY_ID)
 MODEL_NAMES = {
     ODOMETRY_POLICY_ID: "pure_slow_walk_ppo",
@@ -372,6 +373,26 @@ def validate_actor_params(path, contract_id, yaml):
             or any((float(motor["stiffness"][pattern]), float(motor["damping"][pattern])) != (260.0, 3.8)
                    for pattern in BOUNDS)):
         raise ValueError("The exported actor's training gains or joint bounds differ from ROS 2.")
+    posture_bias_m = float(command.get("gait_support_posture_bias_m", 0))
+    stance_kp_scale = float(action.get("phase_gain_stance_kp_scale", 1))
+    if posture_bias_m != 0.0 or stance_kp_scale != 1.0:
+        if (contract_id != LEVEL_DIAGONAL_STAND_POLICY_ID or posture_bias_m != 0.035
+                or stance_kp_scale != 1.15
+                or float(action["phase_gain_transition_s"]) != 0.04
+                or float(action["phase_gain_swing_scale"]) != 1.0
+                or action["attitude_trim_enabled"] != "true"
+                or list(map(float, action["attitude_trim_gain_range"])) != [0.0, 1.0]
+                or command["standard_trot_stop_recovery"] != "false"):
+            raise ValueError("The experience actor does not match the supported v3 deployment profile.")
+        contract.update(
+            id=EXPERIENCE_DIAGONAL_POLICY_ID,
+            training_contract_id=contract_id,
+            support_posture_bias_m=posture_bias_m,
+            support_posture_rate_limit_m_s=0.12,
+            full_stance_kp_scale=stance_kp_scale,
+            full_stance_transition_s=0.04,
+            attitude_trim_training_gain_range=[0.0, 1.0],
+        )
     return contract
 
 

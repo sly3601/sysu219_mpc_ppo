@@ -8,6 +8,8 @@ sysu219_guide_controller:
     pure_gait_ppo: true
     hybrid_gait_ppo: true
     odometry_source: inekf
+    inekf_fresh_sample_corrections: true
+    hybrid_ppo_support_contact_observe: true
     contact_feedback_control: false
     contact_shadow_inekf_enabled: false
     contact_shadow_write_csv: false

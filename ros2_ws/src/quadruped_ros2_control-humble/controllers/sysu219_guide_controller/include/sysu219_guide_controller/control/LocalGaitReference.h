@@ -15,6 +15,7 @@ public:
         : nominal_x_offset_(nominal_x_offset), direct_command_(direct_command), hold_swing_apex_(hold_swing_apex) {}
 
     static constexpr double nominalZ() { return kNominalZ; }
+    double nominalMidpointX() const { return 0.5 * (kFrontX + kRearX) + nominal_x_offset_; }
 
     std::array<float, 26> standingReference() const {
         std::array<float, 26> reference{};

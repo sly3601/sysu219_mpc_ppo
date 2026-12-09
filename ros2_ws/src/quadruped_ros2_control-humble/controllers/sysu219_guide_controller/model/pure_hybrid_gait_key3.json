@@ -1,9 +1,9 @@
 {
-  "checkpoint": "model_4850.pt",
-  "run": "2026-12-07_14-05-32_resume_diagonal_com_footholds_model_3900",
-  "checkpoint_sha256": "d7a94d6be20d851d48b59267b1d8b048cc214f041482fc57e534d93a94f791b5",
+  "checkpoint": "model_2925.pt",
+  "run": "2026-12-09_05-21-26_resume_hip_center_model_1200",
+  "checkpoint_sha256": "59527b75a3184bbf5024b83977a3f529686fc5c3c5c3ce176406b21380c7d036",
   "contract": {
-    "id": "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v2",
+    "id": "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v3",
     "observation_width": 76,
     "observation_terms": [
       "base_ang_vel",
@@ -130,10 +130,19 @@
     "planar_command_norm_limit_m_s": 0.2,
     "gait_reference_swing_apex_hold_s": 0.0,
     "gait_reference_swing_lift_scale": "binary per-leg activity latched at lift-off",
-    "stop_at_zero": "finish active swing; zero clock, nominal feet and zero foot velocities after contact"
+    "stop_at_zero": "finish active swing; zero clock, nominal feet and zero foot velocities after contact",
+    "training_contract_id": "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v2",
+    "support_posture_bias_m": 0.035,
+    "support_posture_rate_limit_m_s": 0.12,
+    "full_stance_kp_scale": 1.15,
+    "full_stance_transition_s": 0.04,
+    "attitude_trim_training_gain_range": [
+      0.0,
+      1.0
+    ]
   },
-  "contract_sha256": "97e4714e8dbd0d87692f1a7e57df4c81bf1ebefb7f18cb199d36d9e630d82862",
-  "onnx_sha256": "54e358de58f78fbff75edaad24fe3a28a4748e9bd2883fcbc0dad1e46a7ad776",
-  "onnx_reference_vs_torch_max_abs": 8.58306884765625e-06,
+  "contract_sha256": "74502d312ded85f923a48ec007106ada17735a283c34318e39ab87dee6de7cd1",
+  "onnx_sha256": "c69fb9f87a9bcc9e2a33ba0081b8af80cd42ffff95021a4a189c164fb708299b",
+  "onnx_reference_vs_torch_max_abs": 3.814697265625e-06,
   "keyboard_slot": 3
 }

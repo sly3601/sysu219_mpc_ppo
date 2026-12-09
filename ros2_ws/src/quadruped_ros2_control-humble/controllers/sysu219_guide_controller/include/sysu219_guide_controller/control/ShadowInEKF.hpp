@@ -96,7 +96,7 @@ public:
     ShadowInEKF& operator=(const ShadowInEKF&) = delete;
 
     void setRobotDescription(const std::string& xml);
-    void startSession(const CtrlInterfaces& io);
+    void startSession(const CtrlInterfaces& io, bool fresh_sample_corrections = false);
     void stopSession() noexcept;
     void restartAfterSuspension() noexcept;
     void submit(const rclcpp::Time& time, const rclcpp::Duration& period,

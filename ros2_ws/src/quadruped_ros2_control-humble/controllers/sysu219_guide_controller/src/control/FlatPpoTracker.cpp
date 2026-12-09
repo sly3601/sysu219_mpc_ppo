@@ -7,6 +7,7 @@
 #include "sysu219_guide_controller/control/SlowWalkObservationHistory.h"
 #include "sysu219_guide_controller/control/SlowWalkReference.h"
 #include "sysu219_guide_controller/control/StandardTrotReference.h"
+#include "sysu219_guide_controller/robot/FloatingBaseModel.h"
 #include "sysu219_guide_controller/gait/WaveGenerator.h"
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <Eigen/Geometry>
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -35,6 +37,8 @@ constexpr std::array<const char*, 4> kLegs{"FL", "FR", "RL", "RR"};  // Isaac ar
 constexpr std::array<const char*, 3> kKinds{"hip", "thigh", "calf"};
 // Index of each FR/FL/RR/RL leg in the actor's FL/FR/RL/RR ordering.
 constexpr std::array<std::size_t, 4> kTrimLegToActor{1, 0, 3, 2};
+constexpr double kLoadedStanceKpIncrease = 0.15;
+constexpr double kLoadedStanceTransition = 0.040;
 
 std::array<double, 2> ppoEffortBounds(double speed) {
     return {std::clamp(200. * (-1. - speed / 22.), -100., 0.),
@@ -92,6 +96,8 @@ constexpr char kStandardTrotLowHeadContract[] = "639fa9a15aa424afaf7c9f53d93d373
 constexpr float kStandardTrotLowHeadPitchRad = -0.059341194567807204f;
 constexpr char kLevelStandardTrotId[] = "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v2";
 constexpr char kLevelStandardTrotContract[] = "97e4714e8dbd0d87692f1a7e57df4c81bf1ebefb7f18cb199d36d9e630d82862";
+constexpr char kExperienceTrotId[] = "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v3";
+constexpr char kExperienceTrotContract[] = "74502d312ded85f923a48ec007106ada17735a283c34318e39ab87dee6de7cd1";
 constexpr char kHybridFilteredOdometryId[] = "sysu219.pure_hybrid_gait75.filtered_odom.v1";
 constexpr char kHybridFilteredOdometryContract[] = "40935967948bccd657c3cbdee7e6d9980e0d7d62d90ebadcdf581ac8dafce298";
 constexpr char kHybridXYHoldId[] = "sysu219.pure_hybrid_gait75.xy_hold.v1";
@@ -435,6 +441,7 @@ struct FlatPpoTracker::Impl {
         double yaw;
         std::int64_t elapsed_ns;
         const WaveGenerator& wave;
+        sysu219::wbc::FloatingBaseModel* geometry;
     };
     CtrlInterfaces& io;
     const Mode mode;
@@ -467,11 +474,14 @@ struct FlatPpoTracker::Impl {
     bool gentle_stop_walk = false;
     bool standard_trot = false;
     bool level_standard_trot = false;
+    bool experience_trot = false;
     bool walk_heading_latched = false, history_comparison_valid = false;
     double walk_heading = 0., walk_requested_vx = 0.;
     std::array<float, 2> history_velocity{};
     double elapsed = 0., sinceInference = 0., blend = 0.;
     double sinceHostTick = 0.;
+    std::array<bool, 4> loaded_stance_support{};
+    std::array<double, 4> loaded_stance_ramp{};
     std::int64_t nextHybridPolicyNs = 0, previousHybridPolicyNs = 0;
     std::int64_t nextHybridHostNs = 0, previousHybridHostNs = 0;
     Eigen::Vector3d hybridPositionOrigin = Eigen::Vector3d::Zero();
@@ -530,7 +540,8 @@ struct FlatPpoTracker::Impl {
         low_friction_wtw = key3 && contract == kLowFrictionWtwId;
         omni_wtw = key3 && (contract == kOmniWtwId || low_friction_wtw);
         gentle_stop_walk = key3 && contract == kGentleStopWalkId;
-        level_standard_trot = key3 && contract == kLevelStandardTrotId;
+        experience_trot = key3 && contract == kExperienceTrotId;
+        level_standard_trot = experience_trot || (key3 && contract == kLevelStandardTrotId);
         standard_trot = level_standard_trot || (key3 && contract == kStandardTrotId);
         slow_walk = mode == Mode::HybridGait && (baseline_walk_file || history_walk_file || omni_wtw || gentle_stop_walk);
         history_slow_walk = slow_walk && history_walk_file;
@@ -551,8 +562,8 @@ struct FlatPpoTracker::Impl {
             policy.fingerprint = low_friction_wtw ? kLowFrictionWtwContract : kOmniWtwContract;
             policy.width = 0;  // The history tensor has its own shape and storage.
         } else if (level_standard_trot) {
-            policy.id = kLevelStandardTrotId;
-            policy.fingerprint = kLevelStandardTrotContract;
+            policy.id = experience_trot ? kExperienceTrotId : kLevelStandardTrotId;
+            policy.fingerprint = experience_trot ? kExperienceTrotContract : kLevelStandardTrotContract;
             policy.width = kSlowWalkWidth;
         } else if (standard_trot) {
             const bool low_head = fingerprint == kStandardTrotLowHeadContract;
@@ -866,10 +877,35 @@ struct FlatPpoTracker::Impl {
                 ? (hybrid->elapsed_ns - previousHybridPolicyNs) * kSecondsPerNanosecond : kPeriod;
             if (standard_trot || gentle_stop_walk) {
                 const auto policy_ns = (hybrid->elapsed_ns / kPolicyPeriodNs) * kPolicyPeriodNs;
+                double heading_com_x = std::numeric_limits<double>::quiet_NaN();
+                double nominal_error = 0.0;
+                if (experience_trot) {
+                    sysu219::wbc::Vec12 joints_leg_major;
+                    for (std::size_t j = 0; j < q.size(); ++j) {
+                        joints_leg_major[3 * kTrimLegToActor[j % 4] + j / 4] = q[j];
+                        nominal_error = std::max(nominal_error, std::abs(q[j] - nominalPose[j]));
+                    }
+                    if (hybrid->geometry) {
+                        Eigen::Vector3d com;
+                        if (hybrid->geometry->centerOfMassBody(joints_leg_major, com)) {
+                            const Eigen::Vector2d forward = (attitude * Eigen::Vector3d::UnitX()).head<2>();
+                            if (forward.squaredNorm() > 1.e-8)
+                                heading_com_x = forward.normalized().dot((attitude * com).head<2>());
+                        }
+                    }
+                }
+                const bool settle_ready = experience_trot && hybrid->velocity.head<2>().squaredNorm() <= 0.09 * 0.09
+                    && std::abs((attitude * gyro).z()) <= 0.25;
                 const auto reference = standard_trot
-                    ? standardTrotReference.step(bounded, hybrid->wave, policy_ns)
+                    ? standardTrotReference.step(bounded, hybrid->wave, policy_ns, heading_com_x,
+                                                settle_ready, nominal_error, experience_trot)
                     : gentleStopReference.step(bounded, hybrid->wave, policy_ns);
                 std::copy(reference.begin(), reference.end(), obs.begin() + kProprioceptionWidth);
+                if (experience_trot && !standardTrotReference.recoveryCommand().isZero(0.0)) {
+                    const auto& cue = standardTrotReference.recoveryCommand();
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                        obs[feedbackOffset + 6 + axis] = static_cast<float>(cue[axis]);
+                }
                 if (gentle_stop_walk) {
                     bounded = gentleStopReference.command();
                     for (std::size_t axis = 0; axis < 3; ++axis)
@@ -1032,6 +1068,28 @@ struct FlatPpoTracker::Impl {
             const double u = std::clamp(elapsed / transition, 0., 1.);
             blend = u * u * (3. - 2. * u);
         }
+        std::array<double, 4> stance_kp_scale{1., 1., 1., 1.};
+        if (experience_trot) {
+            const auto& wave = hybrid->wave;
+            const auto& preview = standardTrotReference.previewContacts();
+            const double stance_time = wave.get_t_stance();
+            const bool standing = bounded.isZero(0.) && (wave.contact_.array() != 0).all() &&
+                std::all_of(preview.begin(), preview.end(), [](int contact) { return contact != 0; });
+            for (std::size_t leg = 0; leg < loaded_stance_support.size(); ++leg) {
+                auto& load_ramp = loaded_stance_ramp[leg];
+                if (!loaded_stance_support[leg] || !wave.contact_(leg) || !preview[leg]) {
+                    load_ramp = 0.;
+                    continue;
+                }
+                const double stance_elapsed = stance_time * wave.phase_(leg);
+                const double margin = std::min(stance_elapsed, stance_time - stance_elapsed);
+                const double phase_ramp = standing ? 1. : std::clamp(margin / kLoadedStanceTransition, 0., 1.);
+                const double ramp = std::min(load_ramp, phase_ramp);
+                stance_kp_scale[kTrimLegToActor[leg]] += kLoadedStanceKpIncrease * ramp * ramp * (3. - 2. * ramp);
+                load_ramp = std::min(1., load_ramp + kControllerPeriod / kLoadedStanceTransition);
+            }
+            loaded_stance_support.fill(false);
+        }
         struct Command { double pos, kp, kd; };
         std::array<Command, 12> commands{};
         for (std::size_t j = 0; j < joints.size(); ++j) {
@@ -1048,7 +1106,7 @@ struct FlatPpoTracker::Impl {
             }
             const double targetKp = policy.pure ? 260.0 : kKp[j / 4];
             const double targetKd = policy.pure ? 3.8 : 4.5;
-            const double kp = startKp[j] + blend * (targetKp - startKp[j]);
+            const double kp = (startKp[j] + blend * (targetKp - startKp[j])) * stance_kp_scale[j % 4];
             const double kd = startKd[j] + blend * (targetKd - startKd[j]);
             const double tau = checked(kp * (pos - q[j]) - kd * dq[j]);
             // Preserve the held joint goal. Scale both PD gains only if the
@@ -1117,6 +1175,11 @@ bool FlatPpoTracker::acceptsMixedWalkCommand() const { return impl_ && impl_->ac
 bool FlatPpoTracker::usesOneSecondWalk() const { return impl_ && impl_->usesOneSecondWalk(); }
 bool FlatPpoTracker::usesStandardTrot() const { return impl_ && impl_->standard_trot; }
 bool FlatPpoTracker::usesLevelStandardTrot() const { return impl_ && impl_->level_standard_trot; }
+bool FlatPpoTracker::usesExperienceTrot() const { return impl_ && impl_->experience_trot; }
+bool FlatPpoTracker::usesLoadedStanceKp() const { return usesExperienceTrot(); }
+void FlatPpoTracker::setLoadedStanceSupport(const std::array<bool, 4>& support) noexcept {
+    if (usesLoadedStanceKp()) impl_->loaded_stance_support = support;
+}
 bool FlatPpoTracker::usesImmediateKeyRelease() const { return impl_ && (impl_->gentle_stop_walk || impl_->standard_trot); }
 const std::array<int, 4>& FlatPpoTracker::plannedContactPreview() const {
     if (impl_->standard_trot) return impl_->standardTrotReference.previewContacts();
@@ -1131,6 +1194,8 @@ void FlatPpoTracker::reset() {
     impl_->fault = false;
     impl_->inferred = false;
     impl_->elapsed = impl_->sinceInference = impl_->sinceHostTick = impl_->blend = 0.;
+    impl_->loaded_stance_support.fill(false);
+    impl_->loaded_stance_ramp.fill(0.);
     impl_->nextHybridPolicyNs = impl_->previousHybridPolicyNs = 0;
     impl_->nextHybridHostNs = impl_->previousHybridHostNs = 0;
     impl_->smoothReference.reset();
@@ -1193,10 +1258,11 @@ bool FlatPpoTracker::stepLocal(double dt, const Eigen::Vector3d& cmd) {
 
 bool FlatPpoTracker::stepHybrid(double dt, const Eigen::Vector3d& cmd, const Eigen::Vector3d& positionWorld,
                                const Eigen::Vector3d& velocityWorld, double yawWorld,
-                               std::int64_t gaitElapsedNs, const WaveGenerator& wave) {
+                               std::int64_t gaitElapsedNs, const WaveGenerator& wave,
+                               sysu219::wbc::FloatingBaseModel* geometry) {
     if (!ready() || impl_->mode != Mode::HybridGait) return false;
     try {
-        const Impl::HybridMeasurement measurement{positionWorld, velocityWorld, yawWorld, gaitElapsedNs, wave};
+        const Impl::HybridMeasurement measurement{positionWorld, velocityWorld, yawWorld, gaitElapsedNs, wave, geometry};
         impl_->update(dt, nullptr, cmd, Eigen::Matrix<double, 3, 4>::Zero(),
                       Eigen::Matrix<int, 4, 1>::Zero(), 0., nullptr, &measurement);
         return true;
