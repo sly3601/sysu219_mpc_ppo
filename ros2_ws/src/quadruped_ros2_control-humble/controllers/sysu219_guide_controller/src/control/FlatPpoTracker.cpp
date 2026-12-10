@@ -479,6 +479,7 @@ struct FlatPpoTracker::Impl {
     bool level_standard_trot = false;
     bool experience_trot = false;
     bool phase_safe_trot = false;
+    bool loaded_stance_kp_boost_enabled = false;
     double trim_gain_limit = 1.0;
     bool walk_heading_latched = false, history_comparison_valid = false;
     double walk_heading = 0., walk_requested_vx = 0.;
@@ -546,6 +547,8 @@ struct FlatPpoTracker::Impl {
         omni_wtw = key3 && (contract == kOmniWtwId || low_friction_wtw);
         gentle_stop_walk = key3 && contract == kGentleStopWalkId;
         experience_trot = key3 && contract == kExperienceTrotId;
+        loaded_stance_kp_boost_enabled = experience_trot && (io.node->get_parameter("use_sim_time").as_bool() ||
+            io.node->get_parameter("attitude_trim.loaded_stance_kp_enabled").as_bool());
         phase_safe_trot = experience_trot &&
             (fingerprint == kExperienceTrotPhaseSafeContract || fingerprint == kExperienceTrotPhaseSafeGain150Contract);
         if (experience_trot &&
@@ -1092,7 +1095,7 @@ struct FlatPpoTracker::Impl {
             blend = u * u * (3. - 2. * u);
         }
         std::array<double, 4> stance_kp_scale{1., 1., 1., 1.};
-        if (experience_trot) {
+        if (loaded_stance_kp_boost_enabled) {
             const auto& wave = hybrid->wave;
             const auto& preview = standardTrotReference.previewContacts();
             const double stance_time = wave.get_t_stance();
@@ -1115,8 +1118,8 @@ struct FlatPpoTracker::Impl {
                 stance_kp_scale[kTrimLegToActor[leg]] += kLoadedStanceKpIncrease * ramp * ramp * (3. - 2. * ramp);
                 load_ramp = std::min(1., load_ramp + kControllerPeriod / kLoadedStanceTransition);
             }
-            support_normal_load.fill(0.0);
         }
+        if (experience_trot) support_normal_load.fill(0.0);
         struct Command { double pos, kp, kd; };
         std::array<Command, 12> commands{};
         for (std::size_t j = 0; j < joints.size(); ++j) {
@@ -1204,6 +1207,9 @@ bool FlatPpoTracker::usesStandardTrot() const { return impl_ && impl_->standard_
 bool FlatPpoTracker::usesLevelStandardTrot() const { return impl_ && impl_->level_standard_trot; }
 bool FlatPpoTracker::usesExperienceTrot() const { return impl_ && impl_->experience_trot; }
 bool FlatPpoTracker::usesLoadedStanceKp() const { return usesExperienceTrot(); }
+bool FlatPpoTracker::loadedStanceKpBoostEnabled() const {
+    return impl_ && impl_->loaded_stance_kp_boost_enabled;
+}
 double FlatPpoTracker::attitudeTrimGainLimit() const { return impl_ ? impl_->trim_gain_limit : 1.0; }
 void FlatPpoTracker::setSupportNormalLoads(const std::array<double, 4>& normal_load) noexcept {
     if (usesLoadedStanceKp()) impl_->support_normal_load = normal_load;
@@ -1341,4 +1347,12 @@ void FlatPpoTracker::writeAttitudeTrimEffort(
     for (std::size_t leg = 0; leg < kTrimLegToActor.size(); ++leg)
         for (std::size_t axis = 0; axis < 3; ++axis)
             impl_->joints[4 * axis + kTrimLegToActor[leg]].effort->set_value(effort(axis, leg));
+}
+
+std::array<double, 12> FlatPpoTracker::appliedJointKp() const {
+    std::array<double, 12> gains{};
+    for (std::size_t leg = 0; leg < kTrimLegToActor.size(); ++leg)
+        for (std::size_t joint = 0; joint < 3; ++joint)
+            gains[3 * leg + joint] = impl_->joints[4 * joint + kTrimLegToActor[leg]].kp->get_value();
+    return gains;
 }

@@ -20,7 +20,9 @@ Gazebo 和真机都默认加载 Hybrid 策略并打开 RViz。Gazebo 优先使�
 
 普通 Gazebo 和真机默认启用 3 号机身微调，共用[姿态微调调参表](ros2_ws/src/quadruped_ros2_control-humble/controllers/sysu219_guide_controller/launch/attitude_trim_tuning.yaml)。有图形桌面时，控制器启动后自动打开一个调参窗口。横滚、俯仰、偏航各有 P 和 D 两项，点击应用或按回车可在线更新整组。按 `3` 踏步时使用当前增益，重启控制器恢复调参表中的值。`max_effort_nm` 设置单关节额外前馈上限。
 
-Gazebo 缺少接触插件时沿用原步态控制，启动日志会提示。真机对照原 3 号时，把调参表的 `hardware_enabled` 改为 `false` 后重启。
+Gazebo 缺少接触插件时沿用原步态控制，启动日志会提示。真机关闭 3 号机身姿态前馈用调参表的 `hardware_enabled: false`。
+
+3 号真机默认关闭承重腿的额外 +15% 关节 Kp。将调参表中的 `loaded_stance_kp_enabled` 改为 `true` 并重启，可恢复该增量做对照。稳定左移和右移时，采集器分别保存一段约 2 秒的 `lateral_kp_*.csv` 到终端提示的工作区 `log/sysu219_hold/`。
 
 ### 单点防倒限位测试
 

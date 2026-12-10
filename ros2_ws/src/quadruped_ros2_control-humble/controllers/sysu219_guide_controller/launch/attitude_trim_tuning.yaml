@@ -1,11 +1,13 @@
-# 3 号策略 · 250 Hz 机身姿态微调调参表
+# 3 号策略 · 250 Hz 姿态微调与支撑增益调参表
 # 真机 3 号和 Gazebo 姿态微调测试都读这份文件，修改后重启生效。
-# 这些是机身姿态层的参数，关节电机 PD 另有配置。
 sysu219_guide_controller:
   ros__parameters:
     attitude_trim:
-      # 普通真机启动时，3 号允许输出前馈微调。改成 false 可恢复原 3 号对照。
+      # 普通真机启动时，3 号允许输出机身姿态前馈。改成 false 可关闭该前馈。
       hardware_enabled: true
+      # 真机承重腿额外提高 15% 关节 Kp。默认关闭，改成 true 后重启可做对照。
+      # 基础关节 PD 和机身姿态微调独立配置。Gazebo 沿用其支撑增益设置。
+      loaded_stance_kp_enabled: false
       # 单关节额外前馈上限，N·m。真机和 Gazebo 微调测试都使用这一项。
       max_effort_nm: 20.5
 

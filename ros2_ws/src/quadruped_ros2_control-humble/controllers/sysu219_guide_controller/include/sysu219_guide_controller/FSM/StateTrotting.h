@@ -85,6 +85,7 @@ private:
     void publishVelocityMarkers(const rclcpp::Time& time, const Vec3& position, const Vec3& raw_velocity,
                                 double yaw, double gait_period_s);
     void publishReference(double now, const Vec34& feet_body);
+    void publishLoadedStanceKp(double now, const Vec3& command);
     void setupAttitudeTrimTuning(const sysu219_guide_controller::BodyAttitudeTrim::Config& config);
     void updateAttitudeTrim(double now, double dt, double yaw_rate);
     void clearAttitudeTrim();
@@ -117,6 +118,7 @@ private:
     std::shared_ptr<realtime_tools::RealtimeBuffer<GazeboTrimContacts>> gazebo_trim_contacts_;
     rclcpp::Subscription<Reference>::SharedPtr gazebo_trim_subscription_;
     std::unique_ptr<realtime_tools::RealtimePublisher<Reference>> attitude_trim_pub_;
+    std::unique_ptr<realtime_tools::RealtimePublisher<Reference>> loaded_stance_kp_pub_;
     std::shared_ptr<std::atomic<double>> hardware_trim_first_effort_;
     rclcpp::TimerBase::SharedPtr hardware_trim_report_;
     std::unique_ptr<quadruped_controller::FootMarkerPublisher> markers_;

@@ -512,6 +512,7 @@ namespace sysu219_guide_controller
             auto_declare<std::string>("attitude_trim_mode", "off");
             auto_declare<bool>("attitude_trim_gazebo", false);
             auto_declare<bool>("attitude_trim.hardware_enabled", false);
+            auto_declare<bool>("attitude_trim.loaded_stance_kp_enabled", false);
             auto_declare<bool>("hybrid_ppo_support_contact_observe", false);
             auto_declare<bool>("inekf_fresh_sample_corrections", false);
             auto_declare<bool>("shadow_inekf_enabled", true);

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -198,6 +199,25 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
     }
     const auto trim_mode = interfaces.node->get_parameter("attitude_trim_mode").as_string();
     const bool hardware_trim = components_.attitude_trim_hardware;
+    if (hybrid_trackers_.front() && hybrid_trackers_.front()->usesExperienceTrot() &&
+        !interfaces.node->get_parameter("use_sim_time").as_bool() &&
+        !interfaces.node->get_parameter("suspended_stance_test_enabled").as_bool()) {
+        RCLCPP_INFO(interfaces.node->get_logger(), "[PPO_STANCE_KP] key 3 +15%% support Kp %s",
+            hybrid_trackers_.front()->loadedStanceKpBoostEnabled() ? "enabled" : "disabled");
+        try {
+            auto publisher = rclcpp::create_publisher<Reference>(
+                interfaces.node, "/sysu219/loaded_stance_kp", rclcpp::QoS(1).best_effort());
+            auto realtime = std::make_unique<realtime_tools::RealtimePublisher<Reference>>(publisher);
+            realtime->msg_.data.resize(18);
+            realtime->msg_.layout.dim.resize(1);
+            auto& layout = realtime->msg_.layout.dim[0];
+            layout.size = layout.stride = realtime->msg_.data.size();
+            layout.label = "ros_s,boost_enabled,estimated_fz[4],applied_joint_kp[12]; FR/FL/RR/RL, hip/thigh/calf";
+            loaded_stance_kp_pub_ = std::move(realtime);
+        } catch (const std::exception& error) {
+            RCLCPP_WARN(interfaces.node->get_logger(), "[PPO_STANCE_KP] diagnostics unavailable: %s", error.what());
+        }
+    }
     attitude_trim_enabled_ = hybrid_gait_ && (hardware_trim || trim_mode == "shadow" || trim_mode == "simulate") &&
         hybrid_trackers_.front() && hybrid_trackers_.front()->usesLevelStandardTrot();
     if (attitude_trim_enabled_) {
@@ -578,6 +598,7 @@ void StateTrotting::run(const rclcpp::Time& time, const rclcpp::Duration& period
                 fail("hybrid gait actor rejected synchronized phase, odometry or action");
                 return;
             }
+            publishLoadedStanceKp(now, command);
             if (attitude_trim_enabled_ && selected_key_ == 3) {
                 try {
                     updateAttitudeTrim(now, dt, command.z());
@@ -834,6 +855,22 @@ void StateTrotting::updateAttitudeTrim(double now, double dt, double yaw_rate) {
     data[49] = result.rejected_effort;
     data[50] = result.rejected_geometry;
     attitude_trim_pub_->unlockAndPublish();
+}
+
+void StateTrotting::publishLoadedStanceKp(double now, const Vec3& command) {
+    if (!loaded_stance_kp_pub_ || selected_key_ != 3 || command.x() != 0. ||
+        command.y() == 0. || command.z() != 0. || !loaded_stance_kp_pub_->trylock()) return;
+    auto& data = loaded_stance_kp_pub_->msg_.data;
+    data[0] = now;
+    data[1] = active_tracker_->loadedStanceKpBoostEnabled() ? 1.0 : 0.0;
+    const auto& contact = components_.attitude_trim_contact;
+    for (std::size_t leg = 0; leg < contact.fz.size(); ++leg) {
+        data[2 + leg] = components_.attitude_trim_contact_ready && contact.force_valid[leg]
+            ? contact.fz[leg] : std::numeric_limits<double>::quiet_NaN();
+    }
+    const auto gains = active_tracker_->appliedJointKp();
+    std::copy(gains.begin(), gains.end(), data.begin() + 6);
+    loaded_stance_kp_pub_->unlockAndPublish();
 }
 
 void StateTrotting::publishTrottingActive() {

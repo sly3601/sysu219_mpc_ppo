@@ -36,13 +36,17 @@ public:
     bool usesLevelStandardTrot() const;
     bool usesExperienceTrot() const;
     bool usesImmediateKeyRelease() const;
+    // The v3 phase-safe path still needs support loads when the Kp boost is off.
     bool usesLoadedStanceKp() const;
+    bool loadedStanceKpBoostEnabled() const;
     double attitudeTrimGainLimit() const;
     // Fresh, load-confirmed world-vertical forces in ROS FR/FL/RR/RL order.
     void setSupportNormalLoads(const std::array<double, 4>& normal_load) noexcept;
     bool readAttitudeTrimInput(double yaw_rate, bool hardware,
         sysu219_guide_controller::BodyAttitudeTrim::Input& input) const;
     void writeAttitudeTrimEffort(const sysu219_guide_controller::BodyAttitudeTrim::FeetMatrix& effort);
+    // Command interfaces in FR/FL/RR/RL order, hip/thigh/calf per leg.
+    std::array<double, 12> appliedJointKp() const;
     const std::array<int, 4>& plannedContactPreview() const;
     double hybridLateralSpeedLimit() const;
     void reset();
