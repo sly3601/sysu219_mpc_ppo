@@ -375,13 +375,17 @@ def validate_actor_params(path, contract_id, yaml):
         raise ValueError("The exported actor's training gains or joint bounds differ from ROS 2.")
     posture_bias_m = float(command.get("gait_support_posture_bias_m", 0))
     stance_kp_scale = float(action.get("phase_gain_stance_kp_scale", 1))
+    phase_safe = command.get("standard_trot_phase_safe_transition", "false")
+    if phase_safe not in ("true", "false"):
+        raise ValueError("The archived phase-safe transition flag must be boolean.")
     if posture_bias_m != 0.0 or stance_kp_scale != 1.0:
+        gain_range = list(map(float, action["attitude_trim_gain_range"]))
         if (contract_id != LEVEL_DIAGONAL_STAND_POLICY_ID or posture_bias_m != 0.035
                 or stance_kp_scale != 1.15
                 or float(action["phase_gain_transition_s"]) != 0.04
                 or float(action["phase_gain_swing_scale"]) != 1.0
                 or action["attitude_trim_enabled"] != "true"
-                or list(map(float, action["attitude_trim_gain_range"])) != [0.0, 1.0]
+                or gain_range not in ([0.0, 1.0], [0.0, 1.5])
                 or command["standard_trot_stop_recovery"] != "false"):
             raise ValueError("The experience actor does not match the supported v3 deployment profile.")
         contract.update(
@@ -391,8 +395,12 @@ def validate_actor_params(path, contract_id, yaml):
             support_posture_rate_limit_m_s=0.12,
             full_stance_kp_scale=stance_kp_scale,
             full_stance_transition_s=0.04,
-            attitude_trim_training_gain_range=[0.0, 1.0],
+            attitude_trim_training_gain_range=gain_range,
         )
+        if phase_safe == "true":
+            contract["phase_safe_transitions"] = True
+    elif phase_safe == "true":
+        raise ValueError("Phase-safe transitions require the v3 experience deployment profile.")
     return contract
 
 

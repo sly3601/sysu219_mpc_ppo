@@ -37,8 +37,9 @@ public:
     bool usesExperienceTrot() const;
     bool usesImmediateKeyRelease() const;
     bool usesLoadedStanceKp() const;
-    // Fresh, load-confirmed contacts in ROS FR/FL/RR/RL order.
-    void setLoadedStanceSupport(const std::array<bool, 4>& support) noexcept;
+    double attitudeTrimGainLimit() const;
+    // Fresh, load-confirmed world-vertical forces in ROS FR/FL/RR/RL order.
+    void setSupportNormalLoads(const std::array<double, 4>& normal_load) noexcept;
     bool readAttitudeTrimInput(double yaw_rate, bool hardware,
         sysu219_guide_controller::BodyAttitudeTrim::Input& input) const;
     void writeAttitudeTrimEffort(const sysu219_guide_controller::BodyAttitudeTrim::FeetMatrix& effort);

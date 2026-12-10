@@ -98,6 +98,9 @@ constexpr char kLevelStandardTrotId[] = "sysu219.pure_hybrid_gait76.fixedstand_s
 constexpr char kLevelStandardTrotContract[] = "97e4714e8dbd0d87692f1a7e57df4c81bf1ebefb7f18cb199d36d9e630d82862";
 constexpr char kExperienceTrotId[] = "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v3";
 constexpr char kExperienceTrotContract[] = "74502d312ded85f923a48ec007106ada17735a283c34318e39ab87dee6de7cd1";
+constexpr char kExperienceTrotPhaseSafeContract[] = "e611a608434560085835c1052e7c7eb7243a40d20b735154d8f7844a46e3fdf0";
+constexpr char kExperienceTrotGain150Contract[] = "f4446eca187de346ac5a9cd131ef612dede3a8845559a8f112b30ac4f57a640a";
+constexpr char kExperienceTrotPhaseSafeGain150Contract[] = "f68f8a21d64beadb02e8a3d78811b0a3baf7e2241b89b161bb6a2ac751f284d5";
 constexpr char kHybridFilteredOdometryId[] = "sysu219.pure_hybrid_gait75.filtered_odom.v1";
 constexpr char kHybridFilteredOdometryContract[] = "40935967948bccd657c3cbdee7e6d9980e0d7d62d90ebadcdf581ac8dafce298";
 constexpr char kHybridXYHoldId[] = "sysu219.pure_hybrid_gait75.xy_hold.v1";
@@ -475,12 +478,14 @@ struct FlatPpoTracker::Impl {
     bool standard_trot = false;
     bool level_standard_trot = false;
     bool experience_trot = false;
+    bool phase_safe_trot = false;
+    double trim_gain_limit = 1.0;
     bool walk_heading_latched = false, history_comparison_valid = false;
     double walk_heading = 0., walk_requested_vx = 0.;
     std::array<float, 2> history_velocity{};
     double elapsed = 0., sinceInference = 0., blend = 0.;
     double sinceHostTick = 0.;
-    std::array<bool, 4> loaded_stance_support{};
+    std::array<double, 4> support_normal_load{};
     std::array<double, 4> loaded_stance_ramp{};
     std::int64_t nextHybridPolicyNs = 0, previousHybridPolicyNs = 0;
     std::int64_t nextHybridHostNs = 0, previousHybridHostNs = 0;
@@ -541,6 +546,11 @@ struct FlatPpoTracker::Impl {
         omni_wtw = key3 && (contract == kOmniWtwId || low_friction_wtw);
         gentle_stop_walk = key3 && contract == kGentleStopWalkId;
         experience_trot = key3 && contract == kExperienceTrotId;
+        phase_safe_trot = experience_trot &&
+            (fingerprint == kExperienceTrotPhaseSafeContract || fingerprint == kExperienceTrotPhaseSafeGain150Contract);
+        if (experience_trot &&
+            (fingerprint == kExperienceTrotGain150Contract || fingerprint == kExperienceTrotPhaseSafeGain150Contract))
+            trim_gain_limit = 1.5;
         level_standard_trot = experience_trot || (key3 && contract == kLevelStandardTrotId);
         standard_trot = level_standard_trot || (key3 && contract == kStandardTrotId);
         slow_walk = mode == Mode::HybridGait && (baseline_walk_file || history_walk_file || omni_wtw || gentle_stop_walk);
@@ -564,6 +574,11 @@ struct FlatPpoTracker::Impl {
         } else if (level_standard_trot) {
             policy.id = experience_trot ? kExperienceTrotId : kLevelStandardTrotId;
             policy.fingerprint = experience_trot ? kExperienceTrotContract : kLevelStandardTrotContract;
+            if (phase_safe_trot)
+                policy.fingerprint = trim_gain_limit > 1.0
+                    ? kExperienceTrotPhaseSafeGain150Contract : kExperienceTrotPhaseSafeContract;
+            else if (trim_gain_limit > 1.0)
+                policy.fingerprint = kExperienceTrotGain150Contract;
             policy.width = kSlowWalkWidth;
         } else if (standard_trot) {
             const bool low_head = fingerprint == kStandardTrotLowHeadContract;
@@ -896,11 +911,19 @@ struct FlatPpoTracker::Impl {
                 }
                 const bool settle_ready = experience_trot && hybrid->velocity.head<2>().squaredNorm() <= 0.09 * 0.09
                     && std::abs((attitude * gyro).z()) <= 0.25;
-                const auto reference = standard_trot
+                const auto reference = phase_safe_trot
+                    ? standardTrotReference.stepPhaseSafe(bounded, hybrid->wave, policy_ns, heading_com_x,
+                                                         settle_ready, nominal_error, support_normal_load)
+                    : standard_trot
                     ? standardTrotReference.step(bounded, hybrid->wave, policy_ns, heading_com_x,
                                                 settle_ready, nominal_error, experience_trot)
                     : gentleStopReference.step(bounded, hybrid->wave, policy_ns);
                 std::copy(reference.begin(), reference.end(), obs.begin() + kProprioceptionWidth);
+                if (experience_trot) {
+                    bounded = standardTrotReference.policyCommand();
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                        obs[feedbackOffset + 6 + axis] = static_cast<float>(bounded[axis]);
+                }
                 if (experience_trot && !standardTrotReference.recoveryCommand().isZero(0.0)) {
                     const auto& cue = standardTrotReference.recoveryCommand();
                     for (std::size_t axis = 0; axis < 3; ++axis)
@@ -1073,11 +1096,15 @@ struct FlatPpoTracker::Impl {
             const auto& wave = hybrid->wave;
             const auto& preview = standardTrotReference.previewContacts();
             const double stance_time = wave.get_t_stance();
-            const bool standing = bounded.isZero(0.) && (wave.contact_.array() != 0).all() &&
+            // Match training: stance gain follows the motion request and planned/loaded support
+            // even while the actor command is waiting for admission.
+            const bool at_zero = phase_safe_trot ? cmd.isZero(0.)
+                                                : standardTrotReference.policyCommand().isZero(0.);
+            const bool standing = at_zero && (wave.contact_.array() != 0).all() &&
                 std::all_of(preview.begin(), preview.end(), [](int contact) { return contact != 0; });
-            for (std::size_t leg = 0; leg < loaded_stance_support.size(); ++leg) {
+            for (std::size_t leg = 0; leg < support_normal_load.size(); ++leg) {
                 auto& load_ramp = loaded_stance_ramp[leg];
-                if (!loaded_stance_support[leg] || !wave.contact_(leg) || !preview[leg]) {
+                if (support_normal_load[leg] < 15.0 || !wave.contact_(leg) || !preview[leg]) {
                     load_ramp = 0.;
                     continue;
                 }
@@ -1088,7 +1115,7 @@ struct FlatPpoTracker::Impl {
                 stance_kp_scale[kTrimLegToActor[leg]] += kLoadedStanceKpIncrease * ramp * ramp * (3. - 2. * ramp);
                 load_ramp = std::min(1., load_ramp + kControllerPeriod / kLoadedStanceTransition);
             }
-            loaded_stance_support.fill(false);
+            support_normal_load.fill(0.0);
         }
         struct Command { double pos, kp, kd; };
         std::array<Command, 12> commands{};
@@ -1177,10 +1204,13 @@ bool FlatPpoTracker::usesStandardTrot() const { return impl_ && impl_->standard_
 bool FlatPpoTracker::usesLevelStandardTrot() const { return impl_ && impl_->level_standard_trot; }
 bool FlatPpoTracker::usesExperienceTrot() const { return impl_ && impl_->experience_trot; }
 bool FlatPpoTracker::usesLoadedStanceKp() const { return usesExperienceTrot(); }
-void FlatPpoTracker::setLoadedStanceSupport(const std::array<bool, 4>& support) noexcept {
-    if (usesLoadedStanceKp()) impl_->loaded_stance_support = support;
+double FlatPpoTracker::attitudeTrimGainLimit() const { return impl_ ? impl_->trim_gain_limit : 1.0; }
+void FlatPpoTracker::setSupportNormalLoads(const std::array<double, 4>& normal_load) noexcept {
+    if (usesLoadedStanceKp()) impl_->support_normal_load = normal_load;
 }
-bool FlatPpoTracker::usesImmediateKeyRelease() const { return impl_ && (impl_->gentle_stop_walk || impl_->standard_trot); }
+bool FlatPpoTracker::usesImmediateKeyRelease() const {
+    return impl_ && (impl_->gentle_stop_walk || (impl_->standard_trot && !impl_->phase_safe_trot));
+}
 const std::array<int, 4>& FlatPpoTracker::plannedContactPreview() const {
     if (impl_->standard_trot) return impl_->standardTrotReference.previewContacts();
     return impl_->gentle_stop_walk ? impl_->gentleStopReference.previewContacts()
@@ -1194,7 +1224,7 @@ void FlatPpoTracker::reset() {
     impl_->fault = false;
     impl_->inferred = false;
     impl_->elapsed = impl_->sinceInference = impl_->sinceHostTick = impl_->blend = 0.;
-    impl_->loaded_stance_support.fill(false);
+    impl_->support_normal_load.fill(0.0);
     impl_->loaded_stance_ramp.fill(0.);
     impl_->nextHybridPolicyNs = impl_->previousHybridPolicyNs = 0;
     impl_->nextHybridHostNs = impl_->previousHybridHostNs = 0;
@@ -1286,7 +1316,8 @@ bool FlatPpoTracker::readAttitudeTrimInput(double yaw_rate, bool hardware,
     input.reference_to_world = (Eigen::AngleAxisd(impl_->walk_heading, Eigen::Vector3d::UnitZ()) *
         Eigen::AngleAxisd(impl_->standardTrotPitchTarget, Eigen::Vector3d::UnitY())).toRotationMatrix();
     input.angular_velocity_world = input.body_to_world * gyro;
-    input.reference_angular_velocity_world.z() = std::clamp(yaw_rate, -0.3, 0.3);
+    input.reference_angular_velocity_world.z() = impl_->experience_trot
+        ? impl_->standardTrotReference.policyCommand().z() : std::clamp(yaw_rate, -0.3, 0.3);
     for (std::size_t leg = 0; leg < input.feet.size(); ++leg) {
         auto& foot = input.feet[leg];
         for (std::size_t axis = 0; axis < 3; ++axis) {
