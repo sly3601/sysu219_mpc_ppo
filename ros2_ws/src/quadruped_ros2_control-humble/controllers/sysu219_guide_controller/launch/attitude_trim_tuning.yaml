@@ -5,8 +5,8 @@ sysu219_guide_controller:
     attitude_trim:
       # 普通真机启动时，3 号允许输出机身姿态前馈。改成 false 可关闭该前馈。
       hardware_enabled: true
-      # 真机承重腿额外提高 15% 关节 Kp。默认关闭，改成 true 后重启可做对照。
-      # 基础关节 PD 和机身姿态微调独立配置。Gazebo 沿用其支撑增益设置。
+      # 旧版 3 号策略的真机支撑 Kp 增益对照开关。新版 3 号在 Gazebo 和真机固定关闭该增益。
+      # 基础关节 PD 和机身姿态微调独立配置。
       loaded_stance_kp_enabled: false
       # 单关节额外前馈上限，N·m。真机和 Gazebo 微调测试都使用这一项。
       max_effort_nm: 20.5

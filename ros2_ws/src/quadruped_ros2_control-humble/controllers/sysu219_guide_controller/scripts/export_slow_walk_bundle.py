@@ -380,8 +380,11 @@ def validate_actor_params(path, contract_id, yaml):
         raise ValueError("The archived phase-safe transition flag must be boolean.")
     if posture_bias_m != 0.0 or stance_kp_scale != 1.0:
         gain_range = list(map(float, action["attitude_trim_gain_range"]))
+        supported_stance_kp = stance_kp_scale == 1.15 or (
+            stance_kp_scale == 1.0 and gain_range == [0.0, 1.5] and phase_safe == "false"
+        )
         if (contract_id != LEVEL_DIAGONAL_STAND_POLICY_ID or posture_bias_m != 0.035
-                or stance_kp_scale != 1.15
+                or not supported_stance_kp
                 or float(action["phase_gain_transition_s"]) != 0.04
                 or float(action["phase_gain_swing_scale"]) != 1.0
                 or action["attitude_trim_enabled"] != "true"

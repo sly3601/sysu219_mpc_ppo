@@ -101,6 +101,7 @@ constexpr char kExperienceTrotContract[] = "74502d312ded85f923a48ec007106ada1773
 constexpr char kExperienceTrotPhaseSafeContract[] = "e611a608434560085835c1052e7c7eb7243a40d20b735154d8f7844a46e3fdf0";
 constexpr char kExperienceTrotGain150Contract[] = "f4446eca187de346ac5a9cd131ef612dede3a8845559a8f112b30ac4f57a640a";
 constexpr char kExperienceTrotPhaseSafeGain150Contract[] = "f68f8a21d64beadb02e8a3d78811b0a3baf7e2241b89b161bb6a2ac751f284d5";
+constexpr char kExperienceTrotNoStanceBoostContract[] = "8538daf6566b3224889db244744b474b38c7385407c1e8d6b5ce98edd24e913d";
 constexpr char kHybridFilteredOdometryId[] = "sysu219.pure_hybrid_gait75.filtered_odom.v1";
 constexpr char kHybridFilteredOdometryContract[] = "40935967948bccd657c3cbdee7e6d9980e0d7d62d90ebadcdf581ac8dafce298";
 constexpr char kHybridXYHoldId[] = "sysu219.pure_hybrid_gait75.xy_hold.v1";
@@ -547,12 +548,15 @@ struct FlatPpoTracker::Impl {
         omni_wtw = key3 && (contract == kOmniWtwId || low_friction_wtw);
         gentle_stop_walk = key3 && contract == kGentleStopWalkId;
         experience_trot = key3 && contract == kExperienceTrotId;
-        loaded_stance_kp_boost_enabled = experience_trot && (io.node->get_parameter("use_sim_time").as_bool() ||
-            io.node->get_parameter("attitude_trim.loaded_stance_kp_enabled").as_bool());
+        const bool trained_without_stance_boost = experience_trot && fingerprint == kExperienceTrotNoStanceBoostContract;
+        loaded_stance_kp_boost_enabled = experience_trot && !trained_without_stance_boost &&
+            (io.node->get_parameter("use_sim_time").as_bool() ||
+             io.node->get_parameter("attitude_trim.loaded_stance_kp_enabled").as_bool());
         phase_safe_trot = experience_trot &&
             (fingerprint == kExperienceTrotPhaseSafeContract || fingerprint == kExperienceTrotPhaseSafeGain150Contract);
         if (experience_trot &&
-            (fingerprint == kExperienceTrotGain150Contract || fingerprint == kExperienceTrotPhaseSafeGain150Contract))
+            (fingerprint == kExperienceTrotGain150Contract || fingerprint == kExperienceTrotPhaseSafeGain150Contract ||
+             trained_without_stance_boost))
             trim_gain_limit = 1.5;
         level_standard_trot = experience_trot || (key3 && contract == kLevelStandardTrotId);
         standard_trot = level_standard_trot || (key3 && contract == kStandardTrotId);
@@ -577,7 +581,9 @@ struct FlatPpoTracker::Impl {
         } else if (level_standard_trot) {
             policy.id = experience_trot ? kExperienceTrotId : kLevelStandardTrotId;
             policy.fingerprint = experience_trot ? kExperienceTrotContract : kLevelStandardTrotContract;
-            if (phase_safe_trot)
+            if (trained_without_stance_boost)
+                policy.fingerprint = kExperienceTrotNoStanceBoostContract;
+            else if (phase_safe_trot)
                 policy.fingerprint = trim_gain_limit > 1.0
                     ? kExperienceTrotPhaseSafeGain150Contract : kExperienceTrotPhaseSafeContract;
             else if (trim_gain_limit > 1.0)
