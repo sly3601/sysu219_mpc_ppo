@@ -1,7 +1,7 @@
 {
-  "checkpoint": "model_3600.pt",
-  "run": "2026-12-11_15-38-16_resume_support_diagonal_line_model_3525",
-  "checkpoint_sha256": "5344f4e124c31a0584187d6fde6b9ddab793d5dbde4a9ec67855deae7a550ce3",
+  "checkpoint": "model_3725.pt",
+  "run": "2026-12-12_00-46-35_resume_support_diagonal_line_model_3600",
+  "checkpoint_sha256": "e43685a54209fd54b2dccde8a8ddfe84abf0da6327d3e9b86fd13492501545f8",
   "contract": {
     "id": "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v3",
     "observation_width": 76,
@@ -142,7 +142,7 @@
     ]
   },
   "contract_sha256": "8538daf6566b3224889db244744b474b38c7385407c1e8d6b5ce98edd24e913d",
-  "onnx_sha256": "187dea7c1a901d8e7d8cdc37a5c5abd39713207a173a6582e87b086676016377",
+  "onnx_sha256": "239ce10d9470aa7f002ebb34260499b598cc6b7fc80cc1263fc61019226e9761",
   "onnx_reference_vs_torch_max_abs": 4.291534423828125e-06,
   "keyboard_slot": 3
 }
