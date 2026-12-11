@@ -7,3 +7,9 @@
 /build/
 /install/
 /log/
+!/trial_data/
+!/trial_data/z_motion/
+!/trial_data/z_motion/*/
+!/trial_data/z_motion/*/session.json
+!/trial_data/z_motion/*/samples_*.jsonl.gz
+/trial_data/z_motion/*/*.part

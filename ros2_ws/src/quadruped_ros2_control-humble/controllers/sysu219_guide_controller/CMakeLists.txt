@@ -169,6 +169,7 @@ install(DIRECTORY model
         DESTINATION share/${PROJECT_NAME}/)
 
 install(PROGRAMS scripts/gazebo_com_visualizer.py scripts/capture_hybrid_hold.py scripts/tune_attitude_trim.py
+        scripts/capture_real_motion_trial.py
         DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY src/COM_identification/
         DESTINATION share/${PROJECT_NAME}/COM_identification

@@ -455,6 +455,7 @@ namespace sysu219_guide_controller
                 local_gait_ppo_ ? "[PPO_TROTTING]" : "[MPC_PPO] tracking stopped;",
                 current_state_->state_name_string.c_str());
         }
+        publishTrialState(time);
         // ========== 发布关节目标位置（cmd_pos）镜像到 /joint_cmd_states ==========
         if (joint_cmd_pub_) {
             sensor_msgs::msg::JointState msg;
@@ -492,6 +493,48 @@ namespace sysu219_guide_controller
             last_estimator_debug_s_ = time.seconds();
         }
         return controller_interface::return_type::OK;
+    }
+
+    void Sysu219GuideController::publishTrialState(const rclcpp::Time& time)
+    {
+        if (!trial_state_pub_ || !current_state_) return;
+        const auto state = current_state_->state_name;
+        const bool trotting = current_state_ == state_list_.trotting;
+        const int slot = trotting ? state_list_.trotting->selectedPolicyKey() : 0;
+        const std::int64_t now = time.nanoseconds();
+        Vec3 command = Vec3::Zero();
+        const bool fresh_command = trotting && mode_ == FSMMode::NORMAL &&
+            state_list_.trotting->readFreshMotionCommand(command);
+        if (!fresh_command && state == last_trial_state_ && slot == last_trial_slot_ &&
+            now >= last_trial_state_ns_ && now - last_trial_state_ns_ < 20'000'000) return;
+        if (!trial_state_pub_->trylock()) return;
+
+        auto& data = trial_state_pub_->msg_.data;
+        const builtin_interfaces::msg::Time stamp = time;
+        data[0] = stamp.sec;
+        data[1] = stamp.nanosec;
+        data[2] = static_cast<int>(state);
+        data[3] = state == FSMStateName::FIXEDSTAND;
+        data[4] = slot;
+        data[5] = fresh_command;
+        const auto& wave = ctrl_component_.wave_generator_;
+        const bool valid_odometry = last_odometry_ready_ && ctrl_component_.estimator_;
+        const Vec3 position = valid_odometry ? ctrl_component_.estimator_->getPosition() : Vec3::Zero().eval();
+        const Vec3 velocity = valid_odometry ? ctrl_component_.estimator_->getVelocity() : Vec3::Zero().eval();
+        for (int axis = 0; axis < 3; ++axis) {
+            data[6 + axis] = command(axis);
+            data[17 + axis] = position(axis);
+            data[20 + axis] = velocity(axis);
+        }
+        for (int leg = 0; leg < 4; ++leg) {
+            data[9 + leg] = trotting && wave ? wave->contact_(leg) : -1;
+            data[13 + leg] = trotting && wave ? wave->phase_(leg) : -1.0;
+        }
+        data[23] = valid_odometry;
+        last_trial_state_ns_ = now;
+        last_trial_state_ = state;
+        last_trial_slot_ = slot;
+        trial_state_pub_->unlockAndPublish();
     }
 
     controller_interface::CallbackReturn Sysu219GuideController::on_init()
@@ -807,6 +850,23 @@ namespace sysu219_guide_controller
             tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(get_node());
         }
         joint_cmd_pub_ = ctrl_interfaces_.node->create_publisher<sensor_msgs::msg::JointState>("/joint_cmd_states", 10);
+        trial_state_pub_.reset();
+        last_trial_state_ns_ = -1;
+        last_trial_state_ = FSMStateName::INVALID;
+        last_trial_slot_ = 0;
+        if (hybrid_gait_ppo_ && !get_node()->get_parameter("use_sim_time").as_bool() &&
+            !get_node()->get_parameter("suspended_stance_test_enabled").as_bool()) {
+            try {
+                using TrialMessage = std_msgs::msg::Float64MultiArray;
+                auto publisher = get_node()->create_publisher<TrialMessage>(
+                    "/sysu219/real_trial_state", rclcpp::SensorDataQoS());
+                auto realtime = std::make_unique<realtime_tools::RealtimePublisher<TrialMessage>>(publisher);
+                realtime->msg_.data.resize(24);
+                trial_state_pub_ = std::move(realtime);
+            } catch (const std::exception& error) {
+                RCLCPP_WARN(get_node()->get_logger(), "Real trial telemetry unavailable: %s", error.what());
+            }
+        }
         // clear out vectors in case of restart
         ctrl_interfaces_.clear();
 
@@ -984,6 +1044,7 @@ namespace sysu219_guide_controller
         state_list_ = {};
         estimator_debug_pub_.reset();
         com_estimated_pub_.reset();
+        trial_state_pub_.reset();
         release_interfaces();
         return CallbackReturn::SUCCESS;
     }

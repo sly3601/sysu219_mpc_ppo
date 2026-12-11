@@ -45,6 +45,10 @@ public:
     bool usesSlowWalk() const { return tracker_.usesSlowWalk(); }
     static bool isHybridPolicyKey(int key);
     bool selectHybridPolicy(int key);
+    int selectedPolicyKey() const { return selected_key_; }
+    bool readFreshMotionCommand(Vec3& command) const {
+        return active_tracker_ && active_tracker_->readFreshMotionCommand(command);
+    }
     bool jointFeedbackValid() const;
     double getFilteredYawRateGlobal() const { return (rotation_ * gyro_)(2); }
 

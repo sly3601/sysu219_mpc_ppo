@@ -483,6 +483,7 @@ struct FlatPpoTracker::Impl {
     std::unique_ptr<Ort::Session> session;
     Ort::Value input{nullptr}, output{nullptr};
     bool started = false, fault = false, inferred = false;
+    Eigen::Vector3d actorMotionCommand = Eigen::Vector3d::Zero();
     bool equal_hybrid_phases = false, hybrid_velocity = false, hybrid_filtered_odometry = false;
     bool hybrid_xy_hold = false, hybrid_velocity_only = false, hybrid_fixedstand_pitch = false;
     bool hybrid_fixedstand_cycle_motion = false;
@@ -1174,6 +1175,14 @@ struct FlatPpoTracker::Impl {
         for (int64_t i = 0; i < policy.width; ++i) checked(obs[i]);
         if (inferenceDue) {
             infer();
+            if (hybrid) {
+                if (omni_wtw) {
+                    actorMotionCommand = bounded;
+                } else {
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                        actorMotionCommand[axis] = obs[feedbackOffset + 6 + axis];
+                }
+            }
             if (standard_trot && !started) {
                 const double pitch = obs[kHybridVelocityOnlyWidth];
                 RCLCPP_INFO(io.node->get_logger(), "[PPO_TROTTING] key 3 obs[74] pitch target %.9f rad (%.2f deg)",
@@ -1286,6 +1295,11 @@ Eigen::Vector3d FlatPpoTracker::boundCommand(const Eigen::Vector3d& command) {
 FlatPpoTracker::~FlatPpoTracker() = default;
 bool FlatPpoTracker::ready() const { return impl_ && !impl_->fault; }
 bool FlatPpoTracker::didInfer() const { return ready() && impl_->inferred; }
+bool FlatPpoTracker::readFreshMotionCommand(Eigen::Vector3d& command) const {
+    if (!didInfer() || impl_->mode != Mode::HybridGait) return false;
+    command = impl_->actorMotionCommand;
+    return true;
+}
 bool FlatPpoTracker::readFilteredHorizontalVelocity(Eigen::Vector2d& headingVelocity) const {
     if (!didInfer() || !impl_->hybrid_velocity_only) return false;
     headingVelocity << impl_->obs[kLocalGaitWidth], impl_->obs[kLocalGaitWidth + 1];

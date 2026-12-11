@@ -10,6 +10,7 @@
 #include <std_msgs/msg/string.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
+#include <realtime_tools/realtime_publisher.h>
 #include <controller_common/FSM/FSMState.h>
 #include <controller_common/FSM/StatePassive.h>
 #include <controller_common/FSM/StateFixedProne.h>
@@ -147,6 +148,11 @@ namespace sysu219_guide_controller {
 
         // 关节目标位置镜像发布（话题：/joint_cmd_states），给 rqt 工具订阅
         rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr joint_cmd_pub_;
+        std::unique_ptr<realtime_tools::RealtimePublisher<std_msgs::msg::Float64MultiArray>> trial_state_pub_;
+        std::int64_t last_trial_state_ns_ = -1;
+        FSMStateName last_trial_state_ = FSMStateName::INVALID;
+        int last_trial_slot_ = 0;
+        void publishTrialState(const rclcpp::Time& time);
         rclcpp::Publisher<geometry_msgs::msg::PointStamped>::SharedPtr com_estimated_pub_;
         double last_com_publish_s_ = -1.0;
         rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr estimator_debug_pub_;
