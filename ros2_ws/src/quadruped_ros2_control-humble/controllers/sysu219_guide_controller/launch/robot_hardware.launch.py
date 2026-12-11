@@ -143,16 +143,6 @@ def launch_setup(context, *, suspended_stance_test=False):
             actions.insert(0, RegisterEventHandler(OnProcessExit(
                 target_action=guide, on_exit=lambda event, _: tuner if event.returncode == 0 else [],
             )))
-        trial_script = Path(__file__).resolve().parents[1] / 'scripts' / 'capture_real_motion_trial.py'
-        if not trial_script.is_file():
-            trial_script = Path(get_package_prefix('sysu219_guide_controller')) / 'lib/sysu219_guide_controller/capture_real_motion_trial.py'
-        if trial_script.is_file():
-            actions.append(ExecuteProcess(
-                cmd=[sys.executable, str(trial_script), str(install.parent), str(controller_share / 'model')],
-                name='sysu219_real_motion_capture', output='screen',
-            ))
-        else:
-            actions.append(LogInfo(msg='SYSU219 真机运动采集器未安装，跳过采集。'))
     if kind == 'hybrid':
         # Resolve the source next to a symlinked launch file, plus regular package installs.
         script = Path(__file__).resolve().parents[1] / 'scripts' / 'capture_hybrid_hold.py'

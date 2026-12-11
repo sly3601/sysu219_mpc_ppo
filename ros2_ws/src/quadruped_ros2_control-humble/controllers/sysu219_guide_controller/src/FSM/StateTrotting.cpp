@@ -21,6 +21,7 @@ constexpr double kSolvePeriod = 0.008;       // original 125 Hz MPC
 constexpr double kPredictionStep = 0.020;    // original 20 ms MPC grid
 constexpr double kMaxPlanAge = 0.020;       // one policy interval
 constexpr double kGaitHeight = 0.07;
+constexpr double kKey3KeyboardPlanarSpeedLimit = 0.15;
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDegreesPerRadian = 180.0 / kPi;
 constexpr double kNanosecondsPerSecond = 1.0e9;
@@ -487,8 +488,8 @@ Vec3 StateTrotting::requestedVelocityBody() const {
         constexpr std::int32_t kKeyboardHeldAxesTag = 0x100;
         constexpr std::int32_t kForwardHeld = 1 << 0, kLateralHeld = 1 << 1, kYawHeld = 1 << 2;
         constexpr auto kAxisMask = kForwardHeld | kLateralHeld | kYawHeld;
-        if (active_tracker_ && active_tracker_->usesImmediateKeyRelease() &&
-            (motion.keyboard_axes & ~kAxisMask) == kKeyboardHeldAxesTag) {
+        const bool keyboard_motion = (motion.keyboard_axes & ~kAxisMask) == kKeyboardHeldAxesTag;
+        if (active_tracker_ && active_tracker_->usesImmediateKeyRelease() && keyboard_motion) {
             // Decode the released axes as zero targets. The experience trot
             // shapes these together with all other velocity commands at 50 Hz.
             if (!(motion.keyboard_axes & kForwardHeld)) motion.ly = 0.0;
@@ -500,10 +501,15 @@ Vec3 StateTrotting::requestedVelocityBody() const {
             command.y() = lateralLimit * std::clamp(motion.lx, -1.0, 1.0);
             if (!active_tracker_->acceptsMixedWalkCommand()) return command;
         }
-        const double forwardLimit = active_tracker_ && active_tracker_->usesStandardTrot()
-            ? FlatPpoTracker::kStandardTrotPlanarSpeedLimit : 0.3;
+        const bool standard_trot = active_tracker_ && active_tracker_->usesStandardTrot();
+        const double forwardLimit = standard_trot ? FlatPpoTracker::kStandardTrotPlanarSpeedLimit : 0.3;
         if (std::isfinite(motion.ly)) command.x() = forwardLimit * std::clamp(motion.ly, -1.0, 1.0);
         if (std::isfinite(motion.rx)) command.z() = -0.3 * std::clamp(motion.rx, -1.0, 1.0);
+        if (selected_key_ == 3 && standard_trot && keyboard_motion) {
+            const double speed = std::hypot(command.x(), command.y());
+            command.head<2>() *= kKey3KeyboardPlanarSpeedLimit /
+                std::max(speed, FlatPpoTracker::kStandardTrotPlanarSpeedLimit);
+        }
     }
     return command;
 }
