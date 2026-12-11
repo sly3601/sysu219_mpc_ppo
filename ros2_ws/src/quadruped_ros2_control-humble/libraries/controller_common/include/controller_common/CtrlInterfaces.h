@@ -44,6 +44,7 @@ struct CtrlInterfaces
     std::array<std::array<const hardware_interface::LoanedStateInterface*, 9>, 12>
         motor_debug_state_interfaces_{};
     std::array<const hardware_interface::LoanedStateInterface*, 12> imu_debug_state_interfaces_{};
+    const hardware_interface::LoanedStateInterface* imu_frame_tag_state_interface_ = nullptr;
 
     std::vector<std::reference_wrapper<hardware_interface::LoanedStateInterface>>
     foot_force_state_interface_;
@@ -83,6 +84,7 @@ struct CtrlInterfaces
         imu_state_interface_.clear();
         for (auto& joint : motor_debug_state_interfaces_) joint.fill(nullptr);
         imu_debug_state_interfaces_.fill(nullptr);
+        imu_frame_tag_state_interface_ = nullptr;
         foot_force_state_interface_.clear();
 
         // 控制器重启（deactivate -> activate）时，FSM 的中间标志不能带到下一次运行

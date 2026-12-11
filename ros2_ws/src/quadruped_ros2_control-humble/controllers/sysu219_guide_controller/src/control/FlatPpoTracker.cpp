@@ -473,6 +473,7 @@ struct FlatPpoTracker::Impl {
     std::array<float, kDiagonalHistoryWidth> obs{};
     sysu219::ppo::BodyOriginSpecificForce body_specific_force;
     bool diagonal_history_seeded = false;
+    bool use_imu_sample_timing = false;
     std::array<float, 12> raw{};
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "sysu219_mpc_ppo"};
     std::unique_ptr<sysu219_guide_controller::HistoryVelocityEstimator> historyEstimator;
@@ -654,6 +655,11 @@ struct FlatPpoTracker::Impl {
                 "linear_acceleration.x", "linear_acceleration.y", "linear_acceleration.z"};
             for (std::size_t axis = 0; axis < fields.size(); ++axis)
                 imu_acceleration[axis] = port(io.imu_state_interface_, name, fields[axis]);
+            use_imu_sample_timing = !io.node->get_parameter("use_sim_time").as_bool();
+            if (use_imu_sample_timing &&
+                (!io.imu_debug_state_interfaces_[0] || !io.imu_debug_state_interfaces_[1])) {
+                throw std::runtime_error("Key 3 history requires IMU packet sequence and receive time");
+            }
         }
         if (level_standard_trot) {
             nominalPose = kLevelFixedstandPose;
@@ -717,6 +723,10 @@ struct FlatPpoTracker::Impl {
         infer();  // Initialize the execution path before entering TROTTING.
         raw.fill(0.f);
         RCLCPP_INFO(io.node->get_logger(), "PPO loaded %s, checkpoint %s", path.c_str(), sha.c_str());
+        if (diagonal_history_no_trim) {
+            RCLCPP_INFO(io.node->get_logger(), "[PPO_HISTORY] key 3: preserve stand target, IMU timing=%s",
+                use_imu_sample_timing ? "sensor packets" : "simulation clock");
+        }
     }
 
     const char* actorInputName() const { return omni_wtw ? "history" : "obs"; }
@@ -858,7 +868,10 @@ struct FlatPpoTracker::Impl {
                 if (policy.filtered_targets) {
                     if (q[j] < lower[j / 4] || q[j] > upper[j / 4])
                         throw std::runtime_error("PPO standing feedback is outside joint bounds");
-                    startPos[j] = firstPole[j] = smoothedPos[j] = q[j];
+                    // Keep the loaded stand target on the first history-policy tick.
+                    // Starting at measured q would discard its proportional load.
+                    if (!diagonal_history_no_trim) startPos[j] = q[j];
+                    firstPole[j] = smoothedPos[j] = startPos[j];
                 }
             }
         }
@@ -878,7 +891,19 @@ struct FlatPpoTracker::Impl {
             gyro = mount->rotation_body_from_imu * gyro_in_imu;
             const Eigen::Vector3d specific_force_in_imu(checked(imu_acceleration[0]->get_value()),
                 checked(imu_acceleration[1]->get_value()), checked(imu_acceleration[2]->get_value()));
-            specific_force = body_specific_force.update(*mount, gyro_in_imu, specific_force_in_imu, hostInterval);
+            sysu219::ppo::ImuSampleTiming sample_timing{};
+            if (use_imu_sample_timing) {
+                const auto& debug = io.imu_debug_state_interfaces_;
+                const auto optional_value = [](const auto* state) {
+                    return state ? state->get_value() : std::numeric_limits<double>::quiet_NaN();
+                };
+                sample_timing.rx_sequence = debug[0]->get_value();
+                sample_timing.rx_steady_s = debug[1]->get_value();
+                sample_timing.device_time_us = optional_value(debug[4]);
+                sample_timing.frame_tag = optional_value(io.imu_frame_tag_state_interface_);
+            }
+            specific_force = body_specific_force.update(*mount, gyro_in_imu, specific_force_in_imu,
+                hostInterval, use_imu_sample_timing ? &sample_timing : nullptr);
             if (!specific_force.allFinite()) throw std::runtime_error("Invalid base-origin IMU specific force");
         }
         const Eigen::Vector3d gravity = attitude.conjugate() * Eigen::Vector3d(0., 0., -1.);

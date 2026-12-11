@@ -48,7 +48,7 @@ Gazebo 的单点限位只限制俯仰、横滚，两轴各允许 ±8°。真机�
 | `7` | 整周期运动反馈版 | `2026-11-29_14-20-32/model_550.pt` |
 | `9` | 历史步态与前后位置 PD | `2026-11-23_23-22-04/model_750.pt` |
 
-同步源码和模型后，先用下方的全局编译命令更新工作区，再按原流程启动。启动日志应显示 `[ATTITUDE_TRIM] key 3 disabled by the history policy contract`。按 `3` 时确认 `period 0.990 s` 和 `obs[74] pitch target 0.000000000 rad`。真机原地采集保存在工作区的 `log/sysu219_hold/`。
+同步源码和模型后，先用下方的全局编译命令更新工作区，再按原流程启动。真机启动日志应显示 `[PPO_HISTORY] key 3: preserve stand target, IMU timing=sensor packets`，以及 `[ATTITUDE_TRIM] key 3 disabled by the history policy contract`。新版切入首拍保留固定站姿已下发的关节目标。按 `3` 时确认 `period 0.990 s` 和 `obs[74] pitch target 0.000000000 rad`。原地采集保存在工作区的 `log/sysu219_hold/`，从切入 0.5 秒后开始。
 
 ## 全局编译
 

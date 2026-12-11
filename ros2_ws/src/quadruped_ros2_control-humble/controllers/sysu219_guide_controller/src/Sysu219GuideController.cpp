@@ -860,6 +860,10 @@ namespace sysu219_guide_controller
                     ctrl_interfaces_.imu_debug_state_interfaces_[field] = &interface;
             if (name == "imu.source_valid")
                 ctrl_interfaces_.imu_debug_state_interfaces_[11] = &interface;
+            else if (name == "imu.device_time_us")
+                ctrl_interfaces_.imu_debug_state_interfaces_[4] = &interface;
+            else if (name == "imu.frame_tag")
+                ctrl_interfaces_.imu_frame_tag_state_interface_ = &interface;
         }
 
         if (legacyStatesEnabled() && quadruped_debug::Csv_DebugMode) {
