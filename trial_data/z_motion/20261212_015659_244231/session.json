@@ -1,0 +1,110 @@
+{
+  "format": "sysu219.real_motion_trial.v1",
+  "first_fixedstand_ns": 1797011819243881308,
+  "row": [
+    "kind",
+    "ros_received_ns",
+    "source_ns",
+    "values"
+  ],
+  "values": {
+    "state": [
+      "fsm",
+      "fixedstand",
+      "policy_key",
+      "actor_command_fresh",
+      "actor_vx_vy_wz",
+      "planned_contact_fr_fl_rr_rl",
+      "planned_phase_fr_fl_rr_rl",
+      "estimated_world_position_xyz",
+      "estimated_world_velocity_xyz",
+      "odometry_valid"
+    ],
+    "key": [
+      "command",
+      "lx",
+      "ly",
+      "rx",
+      "ry"
+    ],
+    "motion": [
+      "active_axes_bits",
+      "lx",
+      "ly",
+      "rx",
+      "ry"
+    ],
+    "imu": [
+      "frame",
+      "quat_xyzw",
+      "angular_velocity_xyz",
+      "specific_force_xyz",
+      "orientation_covariance_0",
+      "gyro_covariance_0",
+      "force_covariance_0"
+    ],
+    "joint_feedback": [
+      "names",
+      "position",
+      "velocity",
+      "effort"
+    ],
+    "joint_target": [
+      "names",
+      "position",
+      "velocity",
+      "effort"
+    ],
+    "trim": [
+      "observer_ready",
+      "output_valid",
+      "status",
+      "observer_contact_fr_fl_rr_rl",
+      "world_angular_velocity_xyz",
+      "requested_moment_xyz",
+      "allocated_moment_xyz",
+      "roll_rad",
+      "pitch_rad",
+      "candidate_effort",
+      "estimated_fz_fr_fl_rr_rl"
+    ]
+  },
+  "policy_files_at_record_start": {
+    "pure_hybrid_gait_key7": {
+      "checkpoint": "model_550.pt",
+      "run": "2026-11-29_14-20-32",
+      "checkpoint_sha256": "191c8cd6773cd7bae954da7f79acb728ca48d833d62e611e2ba4da0280f7c258",
+      "onnx_sha256": "edb0803208b1ea6549f6a048b3eb02b972d9d27dec07da4710660fb0ce64c699"
+    },
+    "pure_hybrid_gait_key3": {
+      "checkpoint": "model_3725.pt",
+      "run": "2026-12-12_00-46-35_resume_support_diagonal_line_model_3600",
+      "checkpoint_sha256": "e43685a54209fd54b2dccde8a8ddfe84abf0da6327d3e9b86fd13492501545f8",
+      "onnx_sha256": "239ce10d9470aa7f002ebb34260499b598cc6b7fc80cc1263fc61019226e9761"
+    },
+    "pure_hybrid_gait_key5": {
+      "checkpoint": "model_1050.pt",
+      "run": "2026-11-28_22-32-46",
+      "checkpoint_sha256": "6491797e30aab33d5adbe7b8c5024b68d84bed9f3c15adf86457440ed3fea2a9",
+      "onnx_sha256": "27a9b17afa8f10c4c32ef90d5d232787d201db7d8afdd3c2eb54b7559f34fc6a"
+    },
+    "pure_hybrid_gait_key9": {
+      "checkpoint": "model_750.pt",
+      "run": "2026-11-23_23-22-04",
+      "checkpoint_sha256": "5b5db66f4034be1412bea800a45af0e18703aaf7c778d4b9ecb2481f1a1d0b73",
+      "onnx_sha256": "2a8ee2a01d67291284b7093c55ce08e19508112ee6a2271ab4ef8424fd7a7160"
+    },
+    "pure_hybrid_gait_key6": {
+      "checkpoint": "model_875.pt",
+      "run": "2026-11-29_02-33-59",
+      "checkpoint_sha256": "44460f73dfb1b3381f3eee5b72165d92752b17a7bdceeaed600cbd02d095b50c",
+      "onnx_sha256": "85ad8fddaf526d24b3c295a1b085877f3a123118ec113469579f338314cdc0f0"
+    },
+    "pure_hybrid_gait_key4": {
+      "checkpoint": "model_400.pt",
+      "run": "2026-12-02_22-27-19",
+      "checkpoint_sha256": "424f71080211f790a741276ac19da6225235c92813ba245adc073b0aecd62db0",
+      "onnx_sha256": "b7b38bab50005b241cdb8534a88d0d6b7754bb88af69573f929fa2e975ef61fb"
+    }
+  }
+}
