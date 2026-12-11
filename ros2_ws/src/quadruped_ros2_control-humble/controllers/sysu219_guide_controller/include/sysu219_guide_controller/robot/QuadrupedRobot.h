@@ -7,8 +7,10 @@
 #define QUADRUPEDROBOT_H
 #include <string>
 #include <memory>
+#include <optional>
 #include <kdl_parser/kdl_parser.hpp>
 #include <sysu219_guide_controller/common/mathTypes.h>
+#include <sysu219_guide_controller/control/BodyOriginSpecificForce.h>
 
 #include "RobotLeg.h"
 #include "sysu219_guide_controller/robot/FloatingBaseModel.h"
@@ -98,6 +100,10 @@ public:
     // 新增：WBC使用的完整浮动基模型，初始化失败时为空，原MPC仍可运行。
     std::unique_ptr<sysu219::wbc::FloatingBaseModel> wbc_model_;
 
+    const sysu219::ppo::ImuMount* imuMount() const noexcept {
+        return imu_mount_ ? &*imu_mount_ : nullptr;
+    }
+
     void update();
 
     // 【新增】同时运动学正解所有四个足底坐标
@@ -108,6 +114,7 @@ public:
 private:
     CtrlInterfaces &ctrl_interfaces_;
     std::vector<std::shared_ptr<RobotLeg> > robot_legs_;
+    std::optional<sysu219::ppo::ImuMount> imu_mount_;
 
     KDL::Chain fr_chain_;
     KDL::Chain fl_chain_;

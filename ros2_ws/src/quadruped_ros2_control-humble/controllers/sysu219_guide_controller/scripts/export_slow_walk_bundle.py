@@ -20,7 +20,9 @@ GENTLE_STOP_POLICY_ID = "sysu219.pure_hybrid_gait76.inekf_low_speed_walk.v1"
 DIAGONAL_STAND_POLICY_ID = "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v1"
 LEVEL_DIAGONAL_STAND_POLICY_ID = "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v2"
 EXPERIENCE_DIAGONAL_POLICY_ID = "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v3"
-DIAGONAL_STAND_POLICY_IDS = (DIAGONAL_STAND_POLICY_ID, LEVEL_DIAGONAL_STAND_POLICY_ID)
+DIAGONAL_HISTORY_POLICY_ID = "sysu219.pure_hybrid_diagonal.history6.no_trim.v1"
+LEVEL_DIAGONAL_POLICY_IDS = (LEVEL_DIAGONAL_STAND_POLICY_ID, DIAGONAL_HISTORY_POLICY_ID)
+DIAGONAL_STAND_POLICY_IDS = (DIAGONAL_STAND_POLICY_ID, *LEVEL_DIAGONAL_POLICY_IDS)
 MODEL_NAMES = {
     ODOMETRY_POLICY_ID: "pure_slow_walk_ppo",
     HISTORY_POLICY_ID: "pure_history_slow_walk_ppo",
@@ -39,6 +41,14 @@ POLICY_TERMS = [
     "actions", "local_gait_reference", "odometry_linear_velocity", "pitch_target", "standing_yaw_error",
 ]
 POLICY_WIDTH = 76
+DIAGONAL_HISTORY_FRAMES = 6
+DIAGONAL_HISTORY_FIELDS = (
+    ("relative_joint_position_rad", 12), ("relative_joint_velocity_rad_s", 12),
+    ("projected_gravity_body", 3), ("body_angular_velocity_rad_s", 3),
+    ("previous_host_target_minus_measured_joint_position_rad", 12),
+    ("body_origin_specific_force_m_s2", 3),
+)
+DIAGONAL_HISTORY_FRAME_WIDTH = sum(width for _, width in DIAGONAL_HISTORY_FIELDS)
 HISTORY_FRAMES = 30
 HISTORY_WIDTH = 49
 POLICY_PERIOD_S = 0.020
@@ -129,10 +139,24 @@ def actor_contract(contract_id, *, hold_swing_apex=True, diagonal_pitch_target_r
             heading_target="first post-entry IMU heading plus integrated raw yaw rate",
             stop_at_zero="finish active swing; zero clock, nominal feet and zero foot velocities after contact",
         )
-        if contract_id == LEVEL_DIAGONAL_STAND_POLICY_ID:
+        if contract_id in LEVEL_DIAGONAL_POLICY_IDS:
             contract.update(q0_rad=LEVEL_Q0, period_s=0.990, stance_s=0.660, swing_s=0.330,
                             phase_bias_s=[0.0, 0.495, 0.495, 0.0], pitch_target_rad=0.0)
         del contract["gait_reference_command_slew_m_s2"], contract["gait_reference_full_activity_speed_m_s"]
+    if contract_id == DIAGONAL_HISTORY_POLICY_ID:
+        contract.update(
+            observation_width=POLICY_WIDTH + DIAGONAL_HISTORY_FRAMES * DIAGONAL_HISTORY_FRAME_WIDTH,
+            observation_terms=[*POLICY_TERMS, "diagonal_history"],
+            base_observation_width=POLICY_WIDTH,
+            history={
+                "frames": DIAGONAL_HISTORY_FRAMES,
+                "frame_width": DIAGONAL_HISTORY_FRAME_WIDTH,
+                "order": "oldest to newest",
+                "reset": "repeat first frame with zero joint tracking error",
+                "frame_fields": DIAGONAL_HISTORY_FIELDS,
+            },
+            attitude_trim_enabled=False,
+        )
     return contract
 
 
@@ -248,7 +272,7 @@ def validate_direct_inekf_actor_params(params, agent, env, contract):
             or [terms[name]["func"].rsplit(":", 1)[-1] for name in POLICY_TERMS] != expected_functions
             or any(terms[name]["history_length"] != "0" or terms[name]["modifiers"] != "null"
                    for name in POLICY_TERMS)):
-        raise ValueError("The direct InEKF actor expects the archived 76-value observation functions.")
+        raise ValueError("The direct InEKF actor expects the archived 76 base observation functions.")
     return playback["environment"]["commands"]["base_velocity"]
 
 
@@ -305,6 +329,28 @@ def validate_diagonal_stand_params(params, agent, env, contract):
         raise ValueError("The InEKF archive does not match the stop-at-zero diagonal trot recipe.")
 
 
+def validate_diagonal_history_params(params, env):
+    snapshot = json.loads((params / "playback_inputs.json").read_text(encoding="utf-8"))["environment"]
+    yaml_history = env["observations"]["policy"]["diagonal_history"]
+    json_history = snapshot["observations"]["policy"]["diagonal_history"]
+    func = ("isaaclab_tasks.manager_based.locomotion.velocity.config.sysu219."
+            "diagonal_history_observation:diagonal_history_frame")
+    if (yaml_history["func"] != func or json_history["func"] != func
+            or int(yaml_history["history_length"]) != DIAGONAL_HISTORY_FRAMES
+            or json_history["history_length"] != DIAGONAL_HISTORY_FRAMES
+            or yaml_history["flatten_history_dim"] != "true" or json_history["flatten_history_dim"] is not True
+            or yaml_history["params"] != {} or json_history["params"] != {}
+            or any(yaml_history[field] != "null" or json_history[field] is not None
+                   for field in ("modifiers", "noise", "clip", "scale"))):
+        raise ValueError("Diagonal history must append six native, unmodified observation frames.")
+    json_action = snapshot["actions"]["joint_pos"]
+    if (env["actions"]["joint_pos"]["attitude_trim_enabled"] != "false"
+            or json_action["attitude_trim_enabled"] is not False
+            or json_action["phase_gain_stance_kp_scale"] != 1.0
+            or json_action["phase_gain_swing_scale"] != 1.0):
+        raise ValueError("Diagonal history requires attitude trim and phase-dependent gain increases to be off.")
+
+
 def validate_actor_params(path, contract_id, yaml):
     params = path.parent / "params"
     if (params / "policy_contract.txt").read_text(encoding="utf-8").strip() != contract_id:
@@ -318,7 +364,8 @@ def validate_actor_params(path, contract_id, yaml):
         raise ValueError("Expected the unnormalized SYSU219 slow-walk ELU actor.")
     terms = env["observations"]["policy"]
     ordered = [key for key, value in terms.items() if isinstance(value, dict) and "func" in value]
-    if ordered != POLICY_TERMS or any(terms[key][field] != "null" for key in ordered for field in ("clip", "scale")):
+    expected_order = [*POLICY_TERMS, "diagonal_history"] if contract_id == DIAGONAL_HISTORY_POLICY_ID else POLICY_TERMS
+    if ordered != expected_order or any(terms[key][field] != "null" for key in ordered for field in ("clip", "scale")):
         raise ValueError(f"Unexpected slow-walk observation order or preprocessing: {ordered}")
     command = env["commands"]["base_velocity"]
     key9_swing = command.get("gait_key9_swing_tracking", "false")
@@ -329,7 +376,7 @@ def validate_actor_params(path, contract_id, yaml):
         fixed_pitch_rad = command.get("fixed_pitch_target_rad", "null")
         if fixed_pitch_rad != "null":
             diagonal_pitch_rad = float(fixed_pitch_rad)
-        allowed_pitch = (0.0,) if contract_id == LEVEL_DIAGONAL_STAND_POLICY_ID else (0.0, math.radians(-3.4))
+        allowed_pitch = (0.0,) if contract_id in LEVEL_DIAGONAL_POLICY_IDS else (0.0, math.radians(-3.4))
         if diagonal_pitch_rad not in allowed_pitch:
             raise ValueError(f"Unexpected fixed pitch for {contract_id}: {diagonal_pitch_rad} rad.")
     contract = actor_contract(contract_id, hold_swing_apex=key9_swing != "true",
@@ -349,9 +396,11 @@ def validate_actor_params(path, contract_id, yaml):
         validate_gentle_stop_params(params, agent, env, contract)
     elif contract_id in DIAGONAL_STAND_POLICY_IDS:
         validate_diagonal_stand_params(params, agent, env, contract)
+    if contract_id == DIAGONAL_HISTORY_POLICY_ID:
+        validate_diagonal_history_params(params, env)
     robot = env["scene"]["robot"]
     q0 = [float(robot["init_state"]["joint_pos"][joint]) for joint in JOINTS]
-    if contract_id == LEVEL_DIAGONAL_STAND_POLICY_ID:
+    if contract_id in LEVEL_DIAGONAL_POLICY_IDS:
         matches_nominal = all(math.isclose(actual, expected, rel_tol=0.0, abs_tol=1e-10)
                               for actual, expected in zip(q0, contract["q0_rad"]))
     else:
@@ -378,7 +427,20 @@ def validate_actor_params(path, contract_id, yaml):
     phase_safe = command.get("standard_trot_phase_safe_transition", "false")
     if phase_safe not in ("true", "false"):
         raise ValueError("The archived phase-safe transition flag must be boolean.")
-    if posture_bias_m != 0.0 or stance_kp_scale != 1.0:
+    if contract_id == DIAGONAL_HISTORY_POLICY_ID:
+        if (posture_bias_m != 0.035 or stance_kp_scale != 1.0 or phase_safe != "false"
+                or float(action["phase_gain_transition_s"]) != 0.04
+                or float(action["phase_gain_swing_scale"]) != 1.0
+                or command["standard_trot_stop_recovery"] != "false"):
+            raise ValueError("The history actor does not match the supported no-trim experience profile.")
+        contract.update(
+            training_contract_id=contract_id,
+            support_posture_bias_m=posture_bias_m,
+            support_posture_rate_limit_m_s=0.12,
+            full_stance_kp_scale=stance_kp_scale,
+            full_stance_transition_s=0.04,
+        )
+    elif posture_bias_m != 0.0 or stance_kp_scale != 1.0:
         gain_range = list(map(float, action["attitude_trim_gain_range"]))
         supported_stance_kp = stance_kp_scale == 1.15 or (
             stance_kp_scale == 1.0 and gain_range == [0.0, 1.5] and phase_safe == "false"
@@ -433,6 +495,43 @@ def bundle_files(model, checkpoint_path, checkpoint_sha, contract, max_error, on
     return data, manifest
 
 
+def check_diagonal_history_numerics(model, state, torch):
+    import numpy as np
+    from onnx.reference import ReferenceEvaluator
+
+    runtime = ReferenceEvaluator(model)
+    rng = np.random.default_rng(219)
+    max_error = 0.0
+    for command in ((0.0, 0.0, 0.0), (0.18, 0.0, 0.0), (0.0, -0.18, 0.0), (0.0, 0.0, 0.25)):
+        current = rng.normal(0.0, 0.1, POLICY_WIDTH).astype(np.float32)
+        current[5] = -1.0
+        current[6:9] = command
+        history = rng.normal(0.0, 0.1, (DIAGONAL_HISTORY_FRAMES, DIAGONAL_HISTORY_FRAME_WIDTH)).astype(np.float32)
+        history[:, 24:27] = [0.0, 0.0, -1.0]
+        history[:, 42:45] += [0.0, 0.0, 9.81]
+        if command == (0.0, 0.0, 0.0):
+            current.fill(0.0)
+            current[5] = -1.0
+            history.fill(0.0)
+            history[:, 26] = -1.0
+            history[:, 44] = 9.81
+        else:
+            history[-1, :24] = current[9:33]
+            history[-1, 27:30] = current[:3]
+        obs = np.concatenate((current, history.flatten()))[None, :]
+        expected = torch.from_numpy(obs)
+        for layer in (0, 2, 4, 6):
+            expected = torch.nn.functional.linear(expected, state[f"mlp.{layer}.weight"], state[f"mlp.{layer}.bias"])
+            if layer != 6:
+                expected = torch.nn.functional.elu(expected)
+        actual = runtime.run(["actions"], {"obs": obs})[0]
+        if actual.shape != (1, len(JOINTS)) or actual.dtype != np.float32 or not np.isfinite(actual).all():
+            raise ValueError("Diagonal history actor must return finite float32 actions of shape [1, 12].")
+        np.testing.assert_allclose(actual, expected.numpy(), rtol=2e-5, atol=2e-5)
+        max_error = max(max_error, float(np.abs(actual - expected.numpy()).max()))
+    return max_error
+
+
 def export_actor(path, exporter, torch, onnx, yaml, estimator_manifest, *, key3=False):
     checkpoint, checkpoint_sha = read_checkpoint(path, torch)
     infos = checkpoint.get("infos") or {}
@@ -451,9 +550,13 @@ def export_actor(path, exporter, torch, onnx, yaml, estimator_manifest, *, key3=
             "sysu219.history_estimator_onnx_sha256": estimator_manifest["onnx_sha256"],
         }
     state = checkpoint["actor_state_dict"]
-    model = exporter.create_graph(state, POLICY_WIDTH, reference_start=45)
+    width = contract["observation_width"]
+    diagonal_history = contract_id == DIAGONAL_HISTORY_POLICY_ID
+    model = exporter.create_graph(state, width, reference_start=POLICY_WIDTH if diagonal_history else 45)
     with torch.inference_mode():
-        max_error = exporter.check_numerics(model, state, POLICY_WIDTH, gravity_z_index=5)
+        max_error = exporter.check_numerics(model, state, width, gravity_z_index=5)
+        if diagonal_history:
+            max_error = max(max_error, check_diagonal_history_numerics(model, state, torch))
     return bundle_files(model, path, checkpoint_sha, contract, max_error, onnx,
                         additional_metadata=extra)
 

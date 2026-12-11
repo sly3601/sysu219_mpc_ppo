@@ -8,6 +8,7 @@
 #include <limits>
 #include <cmath>
 #include <stdexcept>
+#include <kdl/chainfksolverpos_recursive.hpp>
 #include <urdf/model.h>
 
 QuadrupedRobot::QuadrupedRobot(CtrlInterfaces &ctrl_interfaces, const std::string &robot_description,
@@ -15,6 +16,21 @@ QuadrupedRobot::QuadrupedRobot(CtrlInterfaces &ctrl_interfaces, const std::strin
                                const std::string &base_name) : ctrl_interfaces_(ctrl_interfaces) {
     KDL::Tree robot_tree;
     kdl_parser::treeFromString(robot_description, robot_tree);
+
+    KDL::Chain imu_chain;
+    if (robot_tree.getChain(base_name, "imu_link", imu_chain) && imu_chain.getNrOfJoints() == 0) {
+        KDL::ChainFkSolverPos_recursive imu_fk(imu_chain);
+        KDL::Frame transform;
+        if (imu_fk.JntToCart(KDL::JntArray(0), transform) >= 0) {
+            sysu219::ppo::ImuMount mount;
+            mount.position_imu_in_body = Eigen::Vector3d(transform.p.x(), transform.p.y(), transform.p.z());
+            for (int row = 0; row < 3; ++row)
+                for (int col = 0; col < 3; ++col)
+                    mount.rotation_body_from_imu(row, col) = transform.M(row, col);
+            if (mount.position_imu_in_body.allFinite() && mount.rotation_body_from_imu.allFinite())
+                imu_mount_ = mount;
+        }
+    }
 
     robot_tree.getChain(base_name, feet_names[0], fr_chain_);
     robot_tree.getChain(base_name, feet_names[1], fl_chain_);

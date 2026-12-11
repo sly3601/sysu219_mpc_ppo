@@ -218,8 +218,13 @@ StateTrotting::StateTrotting(CtrlInterfaces& interfaces, CtrlComponent& componen
             RCLCPP_WARN(interfaces.node->get_logger(), "[PPO_STANCE_KP] diagnostics unavailable: %s", error.what());
         }
     }
+    const auto* key3_tracker = hybrid_trackers_.front().get();
+    const bool key3_uses_history = key3_tracker && key3_tracker->usesDiagonalHistoryNoTrim();
     attitude_trim_enabled_ = hybrid_gait_ && (hardware_trim || trim_mode == "shadow" || trim_mode == "simulate") &&
-        hybrid_trackers_.front() && hybrid_trackers_.front()->usesLevelStandardTrot();
+        key3_tracker && key3_tracker->usesLevelStandardTrot() && !key3_uses_history;
+    if (key3_uses_history) {
+        RCLCPP_INFO(interfaces.node->get_logger(), "[ATTITUDE_TRIM] key 3 disabled by the history policy contract");
+    }
     if (attitude_trim_enabled_) {
         try {
             auto config = readAttitudeTrimConfig(*interfaces.node);
@@ -591,10 +596,13 @@ void StateTrotting::run(const rclcpp::Time& time, const rclcpp::Duration& period
                 }
                 active_tracker_->setSupportNormalLoads(normal_load);
             }
-            auto* geometry = active_tracker_->usesExperienceTrot() && components_.robot_model_
-                ? components_.robot_model_->wbc_model_.get() : nullptr;
+            auto* robot_model = components_.robot_model_.get();
+            auto* geometry = active_tracker_->usesExperienceTrot() && robot_model
+                ? robot_model->wbc_model_.get() : nullptr;
+            const auto* imu_mount = active_tracker_->usesDiagonalHistoryNoTrim() && robot_model
+                ? robot_model->imuMount() : nullptr;
             if (!active_tracker_->stepHybrid(dt, command, position, velocity,
-                                              yaw, gait_elapsed_ns_, wave, geometry)) {
+                                              yaw, gait_elapsed_ns_, wave, geometry, imu_mount)) {
                 fail("hybrid gait actor rejected synchronized phase, odometry or action");
                 return;
             }

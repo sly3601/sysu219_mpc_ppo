@@ -1,10 +1,10 @@
 {
-  "checkpoint": "model_3600.pt",
-  "run": "2026-12-11_15-38-16_resume_support_diagonal_line_model_3525",
-  "checkpoint_sha256": "5344f4e124c31a0584187d6fde6b9ddab793d5dbde4a9ec67855deae7a550ce3",
+  "checkpoint": "model_4400.pt",
+  "run": "2026-12-11_19-29-12_resume_diagonal_history_no_trim_model_3600",
+  "checkpoint_sha256": "180374a1501d0a24e80353df81dfd491cea08f3be4de1394a53991a992b1fa20",
   "contract": {
-    "id": "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v3",
-    "observation_width": 76,
+    "id": "sysu219.pure_hybrid_diagonal.history6.no_trim.v1",
+    "observation_width": 346,
     "observation_terms": [
       "base_ang_vel",
       "projected_gravity",
@@ -15,7 +15,8 @@
       "local_gait_reference",
       "odometry_linear_velocity",
       "pitch_target",
-      "standing_yaw_error"
+      "standing_yaw_error",
+      "diagonal_history"
     ],
     "actor_joint_order": [
       "FL_hip_joint",
@@ -131,18 +132,48 @@
     "gait_reference_swing_apex_hold_s": 0.0,
     "gait_reference_swing_lift_scale": "binary per-leg activity latched at lift-off",
     "stop_at_zero": "finish active swing; zero clock, nominal feet and zero foot velocities after contact",
-    "training_contract_id": "sysu219.pure_hybrid_gait76.fixedstand_standard_trot.v2",
+    "base_observation_width": 76,
+    "history": {
+      "frames": 6,
+      "frame_width": 45,
+      "order": "oldest to newest",
+      "reset": "repeat first frame with zero joint tracking error",
+      "frame_fields": [
+        [
+          "relative_joint_position_rad",
+          12
+        ],
+        [
+          "relative_joint_velocity_rad_s",
+          12
+        ],
+        [
+          "projected_gravity_body",
+          3
+        ],
+        [
+          "body_angular_velocity_rad_s",
+          3
+        ],
+        [
+          "previous_host_target_minus_measured_joint_position_rad",
+          12
+        ],
+        [
+          "body_origin_specific_force_m_s2",
+          3
+        ]
+      ]
+    },
+    "attitude_trim_enabled": false,
+    "training_contract_id": "sysu219.pure_hybrid_diagonal.history6.no_trim.v1",
     "support_posture_bias_m": 0.035,
     "support_posture_rate_limit_m_s": 0.12,
     "full_stance_kp_scale": 1.0,
-    "full_stance_transition_s": 0.04,
-    "attitude_trim_training_gain_range": [
-      0.0,
-      1.5
-    ]
+    "full_stance_transition_s": 0.04
   },
-  "contract_sha256": "8538daf6566b3224889db244744b474b38c7385407c1e8d6b5ce98edd24e913d",
-  "onnx_sha256": "187dea7c1a901d8e7d8cdc37a5c5abd39713207a173a6582e87b086676016377",
-  "onnx_reference_vs_torch_max_abs": 4.291534423828125e-06,
+  "contract_sha256": "1b41bcc20011eff249d1416215236b4a3da953ac578ea7e408c8972c10c6aa26",
+  "onnx_sha256": "eb261611dc9830a3097cfc7f8c0723a31372e02f359e4e66386d472861fc4487",
+  "onnx_reference_vs_torch_max_abs": 6.67572021484375e-06,
   "keyboard_slot": 3
 }

@@ -18,11 +18,9 @@ Gazebo 和真机都默认加载 Hybrid 策略并打开 RViz。Gazebo 优先使�
 
 右上角的 CPU 小窗显示四脚的世界竖直力 Fz（N），向上为正，负值显示为蓝色。趴下、站立和走动时都能看。估算使用电机反馈力矩，走动时会受腿部惯性影响。
 
-普通 Gazebo 和真机默认启用 3 号机身微调，共用[姿态微调调参表](ros2_ws/src/quadruped_ros2_control-humble/controllers/sysu219_guide_controller/launch/attitude_trim_tuning.yaml)。有图形桌面时，控制器启动后自动打开一个调参窗口。横滚、俯仰、偏航各有 P 和 D 两项，点击应用或按回车可在线更新整组。按 `3` 踏步时使用当前增益，重启控制器恢复调参表中的值。`max_effort_nm` 设置单关节额外前馈上限。
+当前 3 号自动关闭机身姿态 PD 外环。策略每 20 ms 用当前观测与六帧本体历史输出关节位置目标，底层继续使用 250 Hz MIT 关节 PD。有图形桌面时，控制器启动后自动打开平稳性评分窗口。恢复旧的姿态微调策略时，仍可使用窗口中的六项手动增益和[姿态微调调参表](ros2_ws/src/quadruped_ros2_control-humble/controllers/sysu219_guide_controller/launch/attitude_trim_tuning.yaml)。
 
 给速度指令就显示实时评分，使用最近 0.8 秒的 IMU 数据，每 0.15 秒刷新。换速或换方向时继续评分，松键后保留最后一分。上下颠簸和机身摇晃越小，分数越高。80 分起为绿色，60–79 分为黄色，低于 60 分为红色。
-
-Gazebo 缺少接触插件时沿用原步态控制，启动日志会提示。真机关闭 3 号机身姿态前馈用调参表的 `hardware_enabled: false`。
 
 当前 3 号在 Gazebo 和真机都关闭了承重腿的额外 +15% 关节 Kp。`loaded_stance_kp_enabled` 用于旧版 3 号的真机对照。稳定左移和右移时，采集器分别保存一段约 2 秒的 `lateral_kp_*.csv` 到终端提示的工作区 `log/sysu219_hold/`。
 
@@ -43,14 +41,14 @@ Gazebo 的单点限位只限制俯仰、横滚，两轴各允许 ±8°。真机�
 
 | 键 | 策略 | 检查点 |
 | --- | --- | --- |
-| `3` | InEKF 水平对角步态 v3，目标俯仰 0°，支撑 0.66 s，摆动 0.33 s，对角支撑线奖励续训 | `2026-12-11_15-38-16_resume_support_diagonal_line_model_3525/model_3600.pt` |
+| `3` | 六帧历史、无机身姿态外环的 InEKF 水平对角步态，目标俯仰 0°，支撑 0.66 s，摆动 0.33 s | `2026-12-11_19-29-12_resume_diagonal_history_no_trim_model_3600/model_4400.pt` |
 | `4` | InEKF 四拍慢走对照 | `2026-12-02_22-27-19/model_400.pt` |
 | `5` | 加速度奖励版 | `2026-11-28_22-32-46/model_1050.pt` |
 | `6` | FIXEDSTAND 关节零点与目标俯仰 | `2026-11-29_02-33-59/model_875.pt` |
 | `7` | 整周期运动反馈版 | `2026-11-29_14-20-32/model_550.pt` |
 | `9` | 历史步态与前后位置 PD | `2026-11-23_23-22-04/model_750.pt` |
 
-同步当前模型文件后，从已运行过第 3525 轮的工作区重启控制器。按 `3` 时，日志应显示 `period 0.990 s` 和 `obs[74] pitch target 0.000000000 rad`。真机原地采集保存在工作区的 `log/sysu219_hold/`。
+同步源码和模型后，先用下方的全局编译命令更新工作区，再按原流程启动。启动日志应显示 `[ATTITUDE_TRIM] key 3 disabled by the history policy contract`。按 `3` 时确认 `period 0.990 s` 和 `obs[74] pitch target 0.000000000 rad`。真机原地采集保存在工作区的 `log/sysu219_hold/`。
 
 ## 全局编译
 

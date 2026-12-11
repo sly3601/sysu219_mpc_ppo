@@ -1,6 +1,7 @@
 #include "sysu219_guide_controller/control/FlatPpoTracker.h"
 
 #include "controller_common/CtrlInterfaces.h"
+#include "sysu219_guide_controller/control/BodyOriginSpecificForce.h"
 #include "sysu219_guide_controller/control/GentleStopWalkReference.h"
 #include "sysu219_guide_controller/control/HistoryVelocityEstimator.h"
 #include "sysu219_guide_controller/control/LocalGaitReference.h"
@@ -102,6 +103,8 @@ constexpr char kExperienceTrotPhaseSafeContract[] = "e611a608434560085835c1052e7
 constexpr char kExperienceTrotGain150Contract[] = "f4446eca187de346ac5a9cd131ef612dede3a8845559a8f112b30ac4f57a640a";
 constexpr char kExperienceTrotPhaseSafeGain150Contract[] = "f68f8a21d64beadb02e8a3d78811b0a3baf7e2241b89b161bb6a2ac751f284d5";
 constexpr char kExperienceTrotNoStanceBoostContract[] = "8538daf6566b3224889db244744b474b38c7385407c1e8d6b5ce98edd24e913d";
+constexpr char kDiagonalHistoryNoTrimId[] = "sysu219.pure_hybrid_diagonal.history6.no_trim.v1";
+constexpr char kDiagonalHistoryNoTrimContract[] = "1b41bcc20011eff249d1416215236b4a3da953ac578ea7e408c8972c10c6aa26";
 constexpr char kHybridFilteredOdometryId[] = "sysu219.pure_hybrid_gait75.filtered_odom.v1";
 constexpr char kHybridFilteredOdometryContract[] = "40935967948bccd657c3cbdee7e6d9980e0d7d62d90ebadcdf581ac8dafce298";
 constexpr char kHybridXYHoldId[] = "sysu219.pure_hybrid_gait75.xy_hold.v1";
@@ -120,6 +123,10 @@ constexpr std::size_t kHybridFixedstandPitchWidth = kHybridVelocityOnlyWidth + 1
 constexpr std::size_t kSlowWalkWidth = kHybridFixedstandPitchWidth + 1;
 static_assert(kLocalGaitWidth == 71 && kHybridVelocityOnlyWidth == 74 && kSlowWalkWidth == 76,
               "Slow walk must preserve the deployed policy velocity and heading columns");
+constexpr std::size_t kDiagonalHistoryLength = 6;
+constexpr std::size_t kDiagonalHistoryFrameWidth = 45;
+constexpr std::size_t kDiagonalHistoryWidth = kSlowWalkWidth + kDiagonalHistoryLength * kDiagonalHistoryFrameWidth;
+static_assert(kDiagonalHistoryWidth == 346);
 constexpr std::size_t kHybridFixedstandCycleMotionWidth = kHybridFixedstandPitchWidth + 4;
 constexpr std::size_t kHybridVelocityWidth = kHybridPositionWidth + 3;
 constexpr std::size_t kHybridFilteredOdometryWidth = kLocalGaitWidth + 4;
@@ -446,12 +453,14 @@ struct FlatPpoTracker::Impl {
         std::int64_t elapsed_ns;
         const WaveGenerator& wave;
         sysu219::wbc::FloatingBaseModel* geometry;
+        const sysu219::ppo::ImuMount* imu_mount;
     };
     CtrlInterfaces& io;
     const Mode mode;
     PolicySpec policy;
     std::array<Joint, 12> joints{};
     std::array<hardware_interface::LoanedStateInterface*, 7> imu{};
+    std::array<hardware_interface::LoanedStateInterface*, 3> imu_acceleration{};
     std::array<double, 12> nominalPose{};
     std::array<double, 12> startPos{}, startKp{}, startKd{}, goal{};
     std::array<double, 12> firstPole{}, smoothedPos{};
@@ -461,7 +470,9 @@ struct FlatPpoTracker::Impl {
     sysu219_guide_controller::GentleStopWalkReference gentleStopReference;
     sysu219_guide_controller::StandardTrotReference standardTrotReference;
     sysu219_guide_controller::SlowWalkObservationHistory actorHistory;
-    std::array<float, kHybridFixedstandCycleMotionWidth> obs{};
+    std::array<float, kDiagonalHistoryWidth> obs{};
+    sysu219::ppo::BodyOriginSpecificForce body_specific_force;
+    bool diagonal_history_seeded = false;
     std::array<float, 12> raw{};
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "sysu219_mpc_ppo"};
     std::unique_ptr<sysu219_guide_controller::HistoryVelocityEstimator> historyEstimator;
@@ -479,6 +490,7 @@ struct FlatPpoTracker::Impl {
     bool standard_trot = false;
     bool level_standard_trot = false;
     bool experience_trot = false;
+    bool diagonal_history_no_trim = false;
     bool phase_safe_trot = false;
     bool loaded_stance_kp_boost_enabled = false;
     double trim_gain_limit = 1.0;
@@ -547,8 +559,10 @@ struct FlatPpoTracker::Impl {
         low_friction_wtw = key3 && contract == kLowFrictionWtwId;
         omni_wtw = key3 && (contract == kOmniWtwId || low_friction_wtw);
         gentle_stop_walk = key3 && contract == kGentleStopWalkId;
-        experience_trot = key3 && contract == kExperienceTrotId;
-        const bool trained_without_stance_boost = experience_trot && fingerprint == kExperienceTrotNoStanceBoostContract;
+        diagonal_history_no_trim = key3 && contract == kDiagonalHistoryNoTrimId;
+        experience_trot = key3 && (contract == kExperienceTrotId || diagonal_history_no_trim);
+        const bool trained_without_stance_boost = diagonal_history_no_trim ||
+            (experience_trot && fingerprint == kExperienceTrotNoStanceBoostContract);
         loaded_stance_kp_boost_enabled = experience_trot && !trained_without_stance_boost &&
             (io.node->get_parameter("use_sim_time").as_bool() ||
              io.node->get_parameter("attitude_trim.loaded_stance_kp_enabled").as_bool());
@@ -578,6 +592,10 @@ struct FlatPpoTracker::Impl {
             policy.id = low_friction_wtw ? kLowFrictionWtwId : kOmniWtwId;
             policy.fingerprint = low_friction_wtw ? kLowFrictionWtwContract : kOmniWtwContract;
             policy.width = 0;  // The history tensor has its own shape and storage.
+        } else if (diagonal_history_no_trim) {
+            policy.id = kDiagonalHistoryNoTrimId;
+            policy.fingerprint = kDiagonalHistoryNoTrimContract;
+            policy.width = kDiagonalHistoryWidth;
         } else if (level_standard_trot) {
             policy.id = experience_trot ? kExperienceTrotId : kLevelStandardTrotId;
             policy.fingerprint = experience_trot ? kExperienceTrotContract : kLevelStandardTrotContract;
@@ -631,6 +649,12 @@ struct FlatPpoTracker::Impl {
             sha.size() != 64 || sha.find_first_not_of("0123456789abcdef") != std::string::npos ||
             (mode == Mode::FlatMpc && sha != kFlatCheckpoint))
             throw std::runtime_error("Wrong SYSU219 deployment contract or checkpoint");
+        if (diagonal_history_no_trim) {
+            const std::array<const char*, 3> fields{
+                "linear_acceleration.x", "linear_acceleration.y", "linear_acceleration.z"};
+            for (std::size_t axis = 0; axis < fields.size(); ++axis)
+                imu_acceleration[axis] = port(io.imu_state_interface_, name, fields[axis]);
+        }
         if (level_standard_trot) {
             nominalPose = kLevelFixedstandPose;
         } else {
@@ -734,6 +758,31 @@ struct FlatPpoTracker::Impl {
         return frame;
     }
 
+    void appendDiagonalHistory(const std::array<double, 12>& q, const Eigen::Vector3d& specific_force) {
+        // Match the training term: relative q, dq, projected gravity, gyro,
+        // previous host target minus measured q, then base-origin specific force.
+        std::array<float, kDiagonalHistoryFrameWidth> frame{};
+        std::copy_n(obs.begin() + 9, 24, frame.begin());
+        std::copy_n(obs.begin() + 3, 3, frame.begin() + 24);
+        std::copy_n(obs.begin(), 3, frame.begin() + 27);
+        if (started) {
+            for (std::size_t j = 0; j < joints.size(); ++j)
+                frame[30 + j] = static_cast<float>(checked(joints[j].pos->get_value() - q[j]));
+        }
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            frame[42 + axis] = static_cast<float>(specific_force[axis]);
+
+        auto history = obs.begin() + kSlowWalkWidth;
+        if (!diagonal_history_seeded) {
+            for (std::size_t index = 0; index < kDiagonalHistoryLength; ++index)
+                std::copy(frame.begin(), frame.end(), history + index * frame.size());
+            diagonal_history_seeded = true;
+        } else {
+            std::copy(history + frame.size(), obs.end(), history);
+            std::copy(frame.begin(), frame.end(), obs.end() - frame.size());
+        }
+    }
+
     void update(double dt, const Eigen::Vector3d* velocity, const Eigen::Vector3d& cmd,
                 const Eigen::Matrix<double, 3, 4>& feet, const Eigen::Matrix<int, 4, 1>& contact, double gaitCycle,
                 const SmoothGaitReference::Measurement* measurement = nullptr,
@@ -816,10 +865,23 @@ struct FlatPpoTracker::Impl {
         Eigen::Quaterniond rot(checked(imu[0]->get_value()), checked(imu[1]->get_value()),
                                checked(imu[2]->get_value()), checked(imu[3]->get_value()));
         if (!std::isfinite(rot.norm()) || rot.norm() < 1.e-6) throw std::runtime_error("Invalid IMU orientation");
-        const auto attitude = rot.normalized();
+        auto attitude = rot.normalized();
+        const Eigen::Vector3d gyro_in_imu(checked(imu[4]->get_value()), checked(imu[5]->get_value()),
+                                          checked(imu[6]->get_value()));
+        Eigen::Vector3d gyro = gyro_in_imu;
+        Eigen::Vector3d specific_force = Eigen::Vector3d::Zero();
+        if (diagonal_history_no_trim) {
+            const auto* mount = hybrid->imu_mount;
+            if (!mount) throw std::runtime_error("Key 3 history requires the fixed base-to-IMU transform");
+            const Eigen::Quaterniond imu_from_body(mount->rotation_body_from_imu.transpose());
+            attitude = attitude * imu_from_body;
+            gyro = mount->rotation_body_from_imu * gyro_in_imu;
+            const Eigen::Vector3d specific_force_in_imu(checked(imu_acceleration[0]->get_value()),
+                checked(imu_acceleration[1]->get_value()), checked(imu_acceleration[2]->get_value()));
+            specific_force = body_specific_force.update(*mount, gyro_in_imu, specific_force_in_imu, hostInterval);
+            if (!specific_force.allFinite()) throw std::runtime_error("Invalid base-origin IMU specific force");
+        }
         const Eigen::Vector3d gravity = attitude.conjugate() * Eigen::Vector3d(0., 0., -1.);
-        const Eigen::Vector3d gyro(checked(imu[4]->get_value()), checked(imu[5]->get_value()),
-                                   checked(imu[6]->get_value()));
         const double lateralLimit = lateralSpeedLimit();
         const bool lateralCommand = hybrid && lateralLimit > 0.0 && cmd.y() != 0.0;
         Eigen::Vector3d bounded = FlatPpoTracker::boundCommand(cmd);
@@ -1061,7 +1123,8 @@ struct FlatPpoTracker::Impl {
                         std::copy(motion.begin(), motion.end(), obs.begin() + kHybridFixedstandPitchWidth);
                     } else if (hybrid_fixedstand_cycle_motion) {
                         // Key 7 diagnostic: zero heading error and all three cycle-rate inputs.
-                        std::fill(obs.begin() + kHybridFixedstandPitchWidth, obs.end(), 0.0f);
+                        std::fill(obs.begin() + kHybridFixedstandPitchWidth,
+                                  obs.begin() + kHybridFixedstandCycleMotionWidth, 0.0f);
                     }
                 } else {
                     std::copy(measured.begin(), measured.end(), obs.begin() + kHybridPositionWidth);
@@ -1078,6 +1141,7 @@ struct FlatPpoTracker::Impl {
             const auto reference = localReference.step(bounded);
             std::copy(reference.begin(), reference.end(), obs.begin() + kProprioceptionWidth);
         }
+        if (diagonal_history_no_trim && inferenceDue) appendDiagonalHistory(q, specific_force);
         for (int64_t i = 0; i < policy.width; ++i) checked(obs[i]);
         if (inferenceDue) {
             infer();
@@ -1212,6 +1276,7 @@ bool FlatPpoTracker::usesOneSecondWalk() const { return impl_ && impl_->usesOneS
 bool FlatPpoTracker::usesStandardTrot() const { return impl_ && impl_->standard_trot; }
 bool FlatPpoTracker::usesLevelStandardTrot() const { return impl_ && impl_->level_standard_trot; }
 bool FlatPpoTracker::usesExperienceTrot() const { return impl_ && impl_->experience_trot; }
+bool FlatPpoTracker::usesDiagonalHistoryNoTrim() const { return impl_ && impl_->diagonal_history_no_trim; }
 bool FlatPpoTracker::usesLoadedStanceKp() const { return usesExperienceTrot(); }
 bool FlatPpoTracker::loadedStanceKpBoostEnabled() const {
     return impl_ && impl_->loaded_stance_kp_boost_enabled;
@@ -1246,6 +1311,8 @@ void FlatPpoTracker::reset() {
     impl_->gentleStopReference.reset();
     impl_->standardTrotReference.reset();
     impl_->actorHistory.reset();
+    impl_->diagonal_history_seeded = false;
+    impl_->body_specific_force.reset();
     impl_->walk_heading_latched = false;
     impl_->history_comparison_valid = false;
     if (impl_->historyEstimator) impl_->historyEstimator->reset();
@@ -1301,10 +1368,12 @@ bool FlatPpoTracker::stepLocal(double dt, const Eigen::Vector3d& cmd) {
 bool FlatPpoTracker::stepHybrid(double dt, const Eigen::Vector3d& cmd, const Eigen::Vector3d& positionWorld,
                                const Eigen::Vector3d& velocityWorld, double yawWorld,
                                std::int64_t gaitElapsedNs, const WaveGenerator& wave,
-                               sysu219::wbc::FloatingBaseModel* geometry) {
+                               sysu219::wbc::FloatingBaseModel* geometry,
+                               const sysu219::ppo::ImuMount* imu_mount) {
     if (!ready() || impl_->mode != Mode::HybridGait) return false;
     try {
-        const Impl::HybridMeasurement measurement{positionWorld, velocityWorld, yawWorld, gaitElapsedNs, wave, geometry};
+        const Impl::HybridMeasurement measurement{
+            positionWorld, velocityWorld, yawWorld, gaitElapsedNs, wave, geometry, imu_mount};
         impl_->update(dt, nullptr, cmd, Eigen::Matrix<double, 3, 4>::Zero(),
                       Eigen::Matrix<int, 4, 1>::Zero(), 0., nullptr, &measurement);
         return true;

@@ -12,6 +12,7 @@
 struct CtrlInterfaces;
 class WaveGenerator;
 namespace sysu219::wbc { class FloatingBaseModel; }
+namespace sysu219::ppo { struct ImuMount; }
 
 // Construct during controller activation. Body axes: x forward, y left, z up.
 // footB columns and contacts use ROS gait leg order FR, FL, RR, RL.
@@ -35,6 +36,7 @@ public:
     bool usesStandardTrot() const;
     bool usesLevelStandardTrot() const;
     bool usesExperienceTrot() const;
+    bool usesDiagonalHistoryNoTrim() const;
     bool usesImmediateKeyRelease() const;
     // The v3 phase-safe path still needs support loads when the Kp boost is off.
     bool usesLoadedStanceKp() const;
@@ -61,7 +63,8 @@ public:
     bool stepHybrid(double dt, const Eigen::Vector3d& commandBody, const Eigen::Vector3d& positionWorld,
                     const Eigen::Vector3d& velocityWorld, double yawWorld,
                     std::int64_t gaitElapsedNs, const WaveGenerator& wave,
-                    sysu219::wbc::FloatingBaseModel* geometry = nullptr);
+                    sysu219::wbc::FloatingBaseModel* geometry = nullptr,
+                    const sysu219::ppo::ImuMount* imu_mount = nullptr);
 
 private:
     struct Impl;
