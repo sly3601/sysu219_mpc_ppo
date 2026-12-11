@@ -1234,7 +1234,7 @@ struct FlatPpoTracker::Impl {
             }
             const double targetKp = policy.pure ? 260.0 : kKp[j / 4];
             double targetKd = policy.pure ? 3.8 : 4.5;
-            if (support_line_damping_trial && j >= kLegs.size()) targetKd = 4.0;
+            if (support_line_damping_trial) targetKd = 4.0;
             const double kp = (startKp[j] + blend * (targetKp - startKp[j])) * stance_kp_scale[j % 4];
             const double kd = startKd[j] + blend * (targetKd - startKd[j]);
             const double tau = checked(kp * (pos - q[j]) - kd * dq[j]);
