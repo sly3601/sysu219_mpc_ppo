@@ -225,6 +225,11 @@ def launch_setup(context, *, suspended_stance_test=False):
         ET.SubElement(ros, 'namespace').text = '/gazebo'
         diagnostics_status = '[PHYSICS_DEBUG] plugin available; enabled by Csv_DebugMode'
     tuner = []
+    launch_dir = Path(__file__).resolve().parent
+    if supports_trim:
+        # The scoring window only needs IMU and motion input, even without the force plugin.
+        monitor = runpy.run_path(str(launch_dir / 'monitor_launch.py'))
+        tuner = monitor['attitude_trim_tuner_actions']()
     trim_messages = []
     if attitude_trim != 'off':
         if not supports_trim:
@@ -233,13 +238,10 @@ def launch_setup(context, *, suspended_stance_test=False):
         if plugin_path.is_file():
             gazebo = ET.SubElement(root, 'gazebo')
             ET.SubElement(gazebo, 'plugin', filename=str(plugin_path), name='sysu219_gazebo_trim_contact')
-            launch_dir = Path(__file__).resolve().parent
             guide_policy_args.extend([
                 '--param-file', str(launch_dir / 'attitude_trim_tuning.yaml'),
                 '--param-file', str(launch_dir / f'gazebo_attitude_trim_{attitude_trim}.yaml'),
             ])
-            monitor = runpy.run_path(str(launch_dir / 'monitor_launch.py'))
-            tuner = monitor['attitude_trim_tuner_actions']()
         elif trim_setting == 'auto':
             trim_messages.append(LogInfo(msg='Gazebo 缺少姿态微调接触插件，本次沿用原步态控制。'))
         else:
