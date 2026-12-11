@@ -24,12 +24,9 @@ SERVICE_PREFIX = "/sysu219_guide_controller/attitude_trim"
 AXES = (("roll", "横滚 Roll"), ("pitch", "俯仰 Pitch"), ("yaw", "偏航 Yaw"))
 PARAMETERS = tuple(f"attitude_trim.{gain}_{axis}" for axis, _ in AXES for gain in ("kp", "kd"))
 
-STABLE_SECONDS = 2.0
 SCORE_WINDOW_SECONDS = 0.80
 SCORE_UPDATE_SECONDS = 0.15
 COMMAND_TIMEOUT_SECONDS = 0.25
-COMMAND_TOLERANCE = 0.03
-MOTION_THRESHOLD = 0.02
 # 固定的对照尺度，便于同一工况下横向比较不同手动增益。
 VERTICAL_SCALE_M_S2 = 1.6
 ANGULAR_SCALE_DEG_S = 18.0
@@ -44,7 +41,7 @@ def motion_axes(message):
 
 
 def motion_direction(command):
-    return tuple(1 if value > MOTION_THRESHOLD else -1 if value < -MOTION_THRESHOLD else 0
+    return tuple(1 if value > 0.0 else -1 if value < 0.0 else 0
                  for value in command)
 
 
@@ -76,20 +73,17 @@ def imu_motion(message):
 
 
 class StabilityMeter:
-    """Use only hold time, gait activity and current IMU to rate a motion segment."""
+    """Rate motion from a rolling window of recent IMU samples."""
 
     def __init__(self):
-        self.command = None
         self.direction = ()
         self.command_at = self.active_at = -math.inf
-        self.stable_since = 0.0
         self.samples = deque(maxlen=512)
         self.next_score_at = 0.0
         self.last_stamp_ns = 0
         self.approximate_vertical = None
 
     def stop(self):
-        self.command = None
         self.direction = ()
         self.next_score_at = 0.0
 
@@ -97,12 +91,8 @@ class StabilityMeter:
         direction = motion_direction(command)
         if not any(direction):
             self.stop()
-        elif (self.command is None or now - self.command_at > COMMAND_TIMEOUT_SECONDS or
-              direction != self.direction or any(abs(a - b) > COMMAND_TOLERANCE
-                                                 for a, b in zip(command, self.command))):
-            self.command = command
+        elif direction != self.direction or now - self.command_at > COMMAND_TIMEOUT_SECONDS:
             self.direction = direction
-            self.stable_since = now
             self.next_score_at = 0.0
         self.command_at = now
 
@@ -123,23 +113,18 @@ class StabilityMeter:
         self.samples.append((now, *values[:-1]))
 
     def read(self, now):
-        """Return score only after a stable command, using recent samples already in memory."""
         if now - self.active_at > COMMAND_TIMEOUT_SECONDS:
             self.stop()
             return "进入踏步后开始测", None, False
-        if self.command is None or now - self.command_at > COMMAND_TIMEOUT_SECONDS:
+        if not self.direction or now - self.command_at > COMMAND_TIMEOUT_SECONDS:
             self.stop()
-            return "给一个速度指令，保持稳定 2 秒", None, False
+            return "给速度指令即可评分", None, False
         label = "＋".join(labels[int(direction > 0)] for labels, direction in zip(DIRECTION_LABELS, self.direction)
                           if direction)
-        stable_for = now - self.stable_since
-        if stable_for < STABLE_SECONDS:
-            return f"{label} · 等待指令稳定 {stable_for:.1f} / {STABLE_SECONDS:.0f} 秒", None, False
-        lower = max(now - SCORE_WINDOW_SECONDS, self.stable_since)
+        lower = now - SCORE_WINDOW_SECONDS
         while self.samples and self.samples[0][0] < lower:
             self.samples.popleft()
-        if (len(self.samples) < 12 or self.samples[-1][0] - self.samples[0][0] < 0.35
-                or now - self.samples[-1][0] > 0.2):
+        if len(self.samples) < 2 or now - self.samples[-1][0] > 0.2:
             return "等待有效 IMU 数据", None, False
         detail = " · 竖直加速度为近似值" if self.approximate_vertical else ""
         status = f"{label} · 实时评分{detail}"
@@ -289,8 +274,7 @@ class AttitudeTrimWindow:
     def receive(self, client, response):
         if client is self.set_client:
             if response.result.successful:
-                self.meter.stop()
-                self.status.set("已应用，新指令稳定 2 秒后重新评分")
+                self.status.set("已应用，评分实时更新")
             else:
                 self.status.set(f"控制器拒绝修改（{response.result.reason}）")
             self.set_editable(True)
