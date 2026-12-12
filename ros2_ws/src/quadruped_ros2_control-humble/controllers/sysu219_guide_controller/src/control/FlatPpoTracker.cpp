@@ -114,6 +114,7 @@ constexpr char kKey3Checkpoint[] = "2d3ce38239b104d98ce97c387d7668244b829dc7f9b3
 constexpr char kSupportLineCheckpoint[] = "5344f4e124c31a0584187d6fde6b9ddab793d5dbde4a9ec67855deae7a550ce3";
 constexpr char kPreLiftoffSupportCheckpoint[] = "e43685a54209fd54b2dccde8a8ddfe84abf0da6327d3e9b86fd13492501545f8";
 constexpr char kReverseLateralCheckpoint[] = "fce1989e16c40983253b8302b77ee7e9ec89f2fca28ffc4569061194309f302d";
+constexpr char kFixedTrajectory1700Checkpoint[] = "7959966196d211428a174ce276d13cf3cb3a3e0842cfa14bcfc652ec41b06481";
 constexpr char kKey9Checkpoint[] = "5b5db66f4034be1412bea800a45af0e18703aaf7c778d4b9ecb2481f1a1d0b73";
 constexpr char kFlatCheckpoint[] = "5d16c702b3bba579830968f16c85722dbb06d75e7f1b6efd922fef3010363228";
 constexpr char kFlatContract[] = "e0f63c48ba5536a61af412bffd122f650b3a18fed27b0f3210f9465d61c8d4ba";
@@ -563,7 +564,8 @@ struct FlatPpoTracker::Impl {
         const bool history_walk_file = modelName == "pure_history_slow_walk_ppo.onnx";
         const bool key3 = mode == Mode::HybridGait && modelName == "pure_hybrid_gait_key3.onnx";
         support_line_damping_trial = key3 && (sha == kSupportLineCheckpoint ||
-            sha == kPreLiftoffSupportCheckpoint || sha == kReverseLateralCheckpoint);
+            sha == kPreLiftoffSupportCheckpoint || sha == kReverseLateralCheckpoint ||
+            sha == kFixedTrajectory1700Checkpoint);
         low_friction_wtw = key3 && contract == kLowFrictionWtwId;
         omni_wtw = key3 && (contract == kOmniWtwId || low_friction_wtw);
         gentle_stop_walk = key3 && contract == kGentleStopWalkId;
