@@ -497,7 +497,7 @@ struct FlatPpoTracker::Impl {
     bool level_standard_trot = false;
     bool experience_trot = false;
     bool diagonal_history_no_trim = false;
-    bool support_line_damping_trial = false;
+    double target_kd;
     bool phase_safe_trot = false;
     bool loaded_stance_kp_boost_enabled = false;
     double trim_gain_limit = 1.0;
@@ -563,9 +563,13 @@ struct FlatPpoTracker::Impl {
             (modelName == "pure_hybrid_gait_key4.onnx" && contract == kSlowWalkId);
         const bool history_walk_file = modelName == "pure_history_slow_walk_ppo.onnx";
         const bool key3 = mode == Mode::HybridGait && modelName == "pure_hybrid_gait_key3.onnx";
-        support_line_damping_trial = key3 && (sha == kSupportLineCheckpoint ||
-            sha == kPreLiftoffSupportCheckpoint || sha == kReverseLateralCheckpoint ||
-            sha == kFixedTrajectory1700Checkpoint);
+        target_kd = policy.pure ? 3.8 : 4.5;
+        if (key3 && sha == kFixedTrajectory1700Checkpoint) {
+            target_kd = 4.6;
+        } else if (key3 && (sha == kSupportLineCheckpoint ||
+                   sha == kPreLiftoffSupportCheckpoint || sha == kReverseLateralCheckpoint)) {
+            target_kd = 4.0;
+        }
         low_friction_wtw = key3 && contract == kLowFrictionWtwId;
         omni_wtw = key3 && (contract == kOmniWtwId || low_friction_wtw);
         gentle_stop_walk = key3 && contract == kGentleStopWalkId;
@@ -1247,10 +1251,8 @@ struct FlatPpoTracker::Impl {
                 pos = smoothedPos[j];
             }
             const double targetKp = policy.pure ? 260.0 : kKp[j / 4];
-            double targetKd = policy.pure ? 3.8 : 4.5;
-            if (support_line_damping_trial) targetKd = 4.0;
             const double kp = (startKp[j] + blend * (targetKp - startKp[j])) * stance_kp_scale[j % 4];
-            const double kd = startKd[j] + blend * (targetKd - startKd[j]);
+            const double kd = startKd[j] + blend * (target_kd - startKd[j]);
             const double tau = checked(kp * (pos - q[j]) - kd * dq[j]);
             // Preserve the held joint goal. Scale both PD gains only if the
             // estimated joint effort would exceed the URDF or training speed curve.
